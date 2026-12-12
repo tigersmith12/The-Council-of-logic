@@ -101,7 +101,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         _print("provider: openrouter (key loaded, value not shown)")
 
     try:
-        provider = build_provider(args.provider, api_key=api_key)
+        provider = build_provider(args.provider, api_key=api_key, base_url=args.base_url)
     except ProviderError as error:
         _print(f"error: {error}")
         return 2
@@ -164,6 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--out", default=str(DEFAULT_OUT))
     p_run.add_argument("--name", default="latest")
     p_run.add_argument("--key-file", default=str(DEFAULT_KEY_FILE))
+    p_run.add_argument(
+        "--base-url",
+        default="",
+        help="Override the chat-completions endpoint (any OpenAI-compatible host). "
+        "Defaults to OpenRouter; also read from COUNCIL_BASE_URL.",
+    )
     p_run.set_defaults(func=cmd_run)
     return parser
 

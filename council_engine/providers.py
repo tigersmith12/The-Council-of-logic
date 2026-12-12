@@ -25,6 +25,7 @@ from typing import Protocol, Sequence
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 KEY_ENV = "OPENROUTER_API_KEY"
+BASE_URL_ENV = "COUNCIL_BASE_URL"
 OFFLINE_KEY_SENTINEL = "offline-provider"
 
 # Keys are sk-or-v1-... ; this lets a leaked key be scrubbed from any text.
@@ -121,6 +122,7 @@ class OpenRouterProvider:
         app_title: str = "The Council of Logic",
         app_referer: str = "https://github.com/tigersmith12/The-Council-of-logic",
         transport: object | None = None,
+        base_url: str = "",
     ):
         if not api_key:
             raise ProviderError(
@@ -134,14 +136,15 @@ class OpenRouterProvider:
         self.app_title = app_title
         self.app_referer = app_referer
         self._transport = transport or urllib.request.urlopen
+        self.base_url = normalize_base_url(base_url or os.environ.get(BASE_URL_ENV, "") or OPENROUTER_URL)
 
     def __repr__(self) -> str:  # never leak the key through repr/logs
-        return f"OpenRouterProvider(timeout={self.timeout}, retries={self.retries})"
+        return f"OpenRouterProvider(base_url={self.base_url!r}, timeout={self.timeout}, retries={self.retries})"
 
     def _post(self, payload: dict) -> dict:
         data = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
-            OPENROUTER_URL,
+            self.base_url,
             data=data,
             headers={
                 "Authorization": f"Bearer {self._api_key}",
@@ -203,9 +206,37 @@ class OpenRouterProvider:
         return ModelResponse(model=model, text="", ok=False, error=last_error)
 
 
-def build_provider(kind: str, *, api_key: str = "", transport: object | None = None) -> Provider:
+def normalize_base_url(url: str) -> str:
+    """Return a full chat-completions endpoint from a user-supplied base URL.
+
+    Accepts either the endpoint itself (``.../chat/completions``) or a bare base
+    (``https://host/api/v1`` or ``https://host``). Only http(s) is allowed, so a
+    mistyped scheme cannot make urllib read a local file.
+    """
+    raw = (url or "").strip().rstrip("/")
+    if not raw:
+        return OPENROUTER_URL
+    if not raw.lower().startswith(("http://", "https://")):
+        raise ProviderError("base URL must start with http:// or https://")
+    path = raw.split("://", 1)[1]
+    if not path.strip("/"):
+        raise ProviderError("base URL must include a host")
+    if raw.endswith("/chat/completions"):
+        return raw
+    if raw.endswith("/api/v1") or raw.endswith("/v1"):
+        return f"{raw}/chat/completions"
+    return f"{raw}/api/v1/chat/completions"
+
+
+def build_provider(
+    kind: str,
+    *,
+    api_key: str = "",
+    transport: object | None = None,
+    base_url: str = "",
+) -> Provider:
     if kind == "offline":
         return OfflineProvider()
     if kind == "openrouter":
-        return OpenRouterProvider(api_key, transport=transport)
+        return OpenRouterProvider(api_key, transport=transport, base_url=base_url)
     raise ProviderError(f"Unknown provider kind {kind!r}; use 'openrouter' or 'offline'.")

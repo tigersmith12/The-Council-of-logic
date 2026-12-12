@@ -144,3 +144,51 @@ class ProtocolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaseUrlTests(unittest.TestCase):
+    """Any OpenAI-compatible endpoint can host the council; the URL is normalised."""
+
+    def test_defaults_to_openrouter(self):
+        self.assertEqual(providers.normalize_base_url(""), providers.OPENROUTER_URL)
+
+    def test_accepts_full_endpoint(self):
+        url = "https://api.lorebary.com/openrouter/chat/completions"
+        self.assertEqual(providers.normalize_base_url(url), url)
+
+    def test_appends_to_api_v1_base(self):
+        self.assertEqual(
+            providers.normalize_base_url("https://host.example/api/v1"),
+            "https://host.example/api/v1/chat/completions",
+        )
+
+    def test_appends_to_bare_host(self):
+        self.assertEqual(
+            providers.normalize_base_url("https://host.example"),
+            "https://host.example/api/v1/chat/completions",
+        )
+
+    def test_trims_trailing_slash(self):
+        self.assertEqual(
+            providers.normalize_base_url("https://host.example/api/v1/"),
+            "https://host.example/api/v1/chat/completions",
+        )
+
+    def test_rejects_non_http_scheme(self):
+        with self.assertRaises(ProviderError):
+            providers.normalize_base_url("file:///etc/passwd")
+
+    def test_rejects_hostless_url(self):
+        with self.assertRaises(ProviderError):
+            providers.normalize_base_url("https://")
+
+    def test_provider_uses_base_url(self):
+        fake = _FakeHTTP({"choices": [{"message": {"content": "ok"}}]})
+        provider = OpenRouterProvider(FAKE_KEY, transport=fake, base_url="https://proxy.example/v1")
+        provider.complete("m", "s", "u")
+        self.assertTrue(fake.requests[0].full_url.endswith("/v1/chat/completions"))
+
+    def test_env_base_url_respected(self):
+        with mock.patch.dict(os.environ, {providers.BASE_URL_ENV: "https://env.example/api/v1"}):
+            provider = OpenRouterProvider(FAKE_KEY)
+            self.assertEqual(provider.base_url, "https://env.example/api/v1/chat/completions")

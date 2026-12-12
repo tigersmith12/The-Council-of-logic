@@ -102,3 +102,28 @@ Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
 | `HTTP 429` | free-tier rate limit | `--limit 1`, wait, or add credit |
 | All answers empty | endpoint returns nothing | try another model before blaming the engine |
 | `reports/*.md` full of "failed" | outages mid-run | rerun with fewer queries |
+
+## 7. Using a different endpoint (LoreBary, Chutes, AI Studio, a local proxy)
+
+The client speaks the OpenAI chat-completions shape, so any compatible host works.
+Point it at the endpoint instead of OpenRouter's:
+
+```bash
+python3 -m council_engine.cli run --provider openrouter \
+  --base-url "https://api.lorebary.com/openrouter" \
+  --models "<model name exactly as that provider writes it>" \
+  --kinds logical --limit 1 --name via-proxy
+```
+
+Or set it once: `export COUNCIL_BASE_URL="https://api.lorebary.com/openrouter"`.
+
+Accepted forms: a full `.../chat/completions` URL, a base ending in `/api/v1` or `/v1`
+(`/chat/completions` is appended), or a bare host (defaults to `/api/v1/chat/completions`).
+Non-http schemes are rejected.
+
+**Not recommended for this project.** Proxies like LoreBary are built for roleplay:
+they inject lorebook and persona context, rewrite style, and apply formatting *after*
+the model replies. Each of those alters the answers being scored, so the ranking would
+measure the proxy's prompt layer, not the six mandates. It also puts an extra party in
+the path of a run whose whole point is auditability. Use it only if you have no other
+egress, and record the base URL in the report.
