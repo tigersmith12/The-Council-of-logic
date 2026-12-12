@@ -123,11 +123,24 @@ would come from the model, not the mandate. That destroys the controlled compari
 whole protocol depends on. `doctor` now warns and refuses unless you pass
 `--allow-router`.
 
-Use a pinned id ending in `:free`:
+Use a pinned id ending in `:free`. **Do not guess an id from memory** — free
+variants are withdrawn regularly, and a dead id fails every call identically:
 
 ```bash
-python3 -m council_engine.cli doctor --model "deepseek/deepseek-chat-v3:free"
+# 1. Ask the API what is actually free right now
+python3 -m council_engine.cli models
+
+# 2. Probe the one you picked (1 request)
+python3 -m council_engine.cli doctor --model "<id from step 1>"
 ```
+
+`record` and `run` now **preflight every model with one request** and refuse to
+continue if it fails. Without that guard, a retired id burns a whole day's free
+allowance on identical 404s: `doctor` costs 1 request, a 36-call run costs 36, and
+the free tier allows 50 per day.
+
+If you see `This model is unavailable for free ... use this slug instead`, the paid
+slug will **bill you**. Pick a different currently-free model instead.
 
 The report shows a **"Which model actually answered"** section; if one requested id
 produced several served models, it says so.
@@ -201,6 +214,7 @@ Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
 
 ## 9. If it fails
 
+| `404 This model is unavailable for free` | free variant withdrawn | `models`, then pick another | 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `no API key found` | key not in env or `.env.local` | recheck step 1 |

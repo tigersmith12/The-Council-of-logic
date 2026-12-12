@@ -104,6 +104,29 @@ _RULES: tuple[tuple[str, Diagnosis], ...] = (
         ),
     ),
     (
+        "unavailable for free",
+        Diagnosis(
+            "This model has no working free variant any more. The response names the paid "
+            "slug, which means free routing for that model was withdrawn — the id still "
+            "exists, but not at zero cost.",
+            "Do not use the paid slug unless you intend to pay. Switch to a different "
+            "model that is currently free; check "
+            "https://openrouter.ai/models?max_price=0 and copy a current id exactly.",
+            False,
+            "model-availability",
+        ),
+    ),
+    (
+        "use this slug instead",
+        Diagnosis(
+            "The free variant is gone; the provider suggests the paid slug.",
+            "Using the paid slug will bill you. Pick a different currently-free model "
+            "instead, and confirm with `openrouter models`.",
+            False,
+            "model-availability",
+        ),
+    ),
+    (
         "http 404",
         Diagnosis(
             "Model or endpoint not found. Free model ids change frequently and get retired.",

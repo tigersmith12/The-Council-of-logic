@@ -142,3 +142,109 @@ class EmptyCompletionDiagnosisTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreflightTests(unittest.TestCase):
+    """A dead model must be discovered on call 1, not call 36."""
+
+    def _args(self, **over):
+        import argparse
+        base = dict(models="dead:free", kinds="logical", limit=2, max_tokens=600,
+                    no_collective=True, out="/tmp/r", name="x", key_file="/nonexistent",
+                    base_url="", note="", skip_preflight=False, allow_router=False,
+                    records_dir="/tmp/records")
+        base.update(over)
+        return argparse.Namespace(**base)
+
+    def _dead(self):
+        from council_engine.providers import ModelResponse
+
+        class Dead:
+            base_url = "https://x/api/v1/chat/completions"
+            def __init__(self): self.calls = 0
+            def complete(self, model, system, user, *, max_tokens=700):
+                self.calls += 1
+                return ModelResponse(model=model, text="", ok=False,
+                    error="HTTP 404: unavailable for free, use this slug instead: paid/model")
+        return Dead()
+
+    def test_record_stops_after_one_probe(self):
+        import io, contextlib
+        from unittest import mock
+        from council_engine import cli
+
+        provider = self._dead()
+        buf = io.StringIO()
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-v1-" + "a" * 64}), \
+             mock.patch.object(cli, "build_provider", return_value=provider), \
+             contextlib.redirect_stdout(buf):
+            code = cli.cmd_record(self._args())
+        self.assertEqual(code, 2)
+        self.assertEqual(provider.calls, 1, "preflight must spend exactly one request")
+        self.assertIn("refusing to run", buf.getvalue())
+
+    def test_preflight_override_runs_anyway(self):
+        import io, contextlib
+        from unittest import mock
+        from council_engine import cli
+
+        provider = self._dead()
+        buf = io.StringIO()
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-v1-" + "a" * 64}), \
+             mock.patch.object(cli, "build_provider", return_value=provider), \
+             contextlib.redirect_stdout(buf):
+            cli.cmd_record(self._args(skip_preflight=True))
+        self.assertGreater(provider.calls, 1)
+
+    def test_record_refuses_router_without_flag(self):
+        import io, contextlib
+        from unittest import mock
+        from council_engine import cli
+
+        provider = self._dead()
+        buf = io.StringIO()
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-v1-" + "a" * 64}), \
+             mock.patch.object(cli, "build_provider", return_value=provider), \
+             contextlib.redirect_stdout(buf):
+            code = cli.cmd_record(self._args(models="openrouter/free"))
+        self.assertEqual(code, 2)
+        self.assertEqual(provider.calls, 0, "a router must be rejected before any call")
+        self.assertIn("router", buf.getvalue())
+
+    def test_healthy_model_proceeds(self):
+        import io, contextlib
+        from unittest import mock
+        from council_engine import cli
+        from council_engine.providers import ModelResponse
+
+        class Good:
+            base_url = "https://x"
+            def __init__(self): self.calls = 0
+            def complete(self, model, system, user, *, max_tokens=700):
+                self.calls += 1
+                return ModelResponse(model=model, text="ready", ok=True,
+                    served_model="good:free", latency_ms=10)
+
+        provider = Good()
+        buf = io.StringIO()
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-v1-" + "a" * 64}), \
+             mock.patch.object(cli, "build_provider", return_value=provider), \
+             contextlib.redirect_stdout(buf):
+            cli.cmd_record(self._args(models="good:free"))
+        self.assertGreater(provider.calls, 2)
+
+
+class FreeModelDiagnosisTests(unittest.TestCase):
+    def test_no_free_variant_is_model_availability_not_generic_404(self):
+        from council_engine.diagnose import classify
+        error = ('HTTP 404: {"error":{"message":"This model is unavailable for free. The '
+                 'paid version is available now - use this slug instead: deepseek/deepseek-chat-v3"}}')
+        diag = classify(error)
+        self.assertEqual(diag.category, "model-availability")
+        self.assertIn("withdrawn", diag.cause)
+        # The fix must not tell the user to use the paid slug without warning about cost.
+        self.assertIn("Do not use the paid slug", diag.fix)
+
+    def test_generic_404_still_classified(self):
+        from council_engine.diagnose import classify
+        self.assertEqual(classify("HTTP 404: model not found").category, "request")

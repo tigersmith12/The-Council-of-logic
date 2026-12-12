@@ -14,11 +14,13 @@ import argparse
 import json
 import os
 import sys
+import urllib.request
 from pathlib import Path
 
 from .codex import BOUNDARY, CODEX_VERSION, seed_codex
 from .members import derive_members, members_table, verify_birth
 from .providers import (
+    BASE_URL_ENV,
     KEY_ENV,
     ProviderError,
     build_provider,
@@ -203,6 +205,13 @@ def cmd_record(args: argparse.Namespace) -> int:
         _print(f"error: {error}")
         return 2
 
+    routers = [m for m in models if _is_router(m)]
+    if routers and not args.allow_router:
+        _print(f"error: {routers[0]!r} is a router, not a model. It picks a different")
+        _print("       free model per request, so the six members would not be compared")
+        _print("       under equal conditions. Use a pinned ':free' id, or pass --allow-router.")
+        return 2
+
     recorder = RecordingProvider(live)
     base_url = getattr(live, "base_url", "") or ""
     config = RunConfig(
@@ -214,6 +223,10 @@ def cmd_record(args: argparse.Namespace) -> int:
         collective=not args.no_collective,
     )
     _print(f"provider: {base_url} (key loaded, value not shown)")
+    _print(f"preflight: probing {len(models)} model(s) with one request each")
+    ok, _ = _preflight(live, models, force=args.skip_preflight)
+    if not ok:
+        return 2
     _print("recording: every response is captured for replay")
 
     runner = CouncilRunner(
@@ -355,6 +368,41 @@ def _current_version() -> str:
 
 
 
+
+def _preflight(provider, models, *, force: bool) -> tuple[bool, list[dict]]:
+    """Probe each model once before an expensive run.
+
+    A dead model id fails every call identically. Discovering that on call 1 costs
+    one request; discovering it on call 36 costs the whole daily free allowance.
+    """
+    results = []
+    for model in models:
+        response = provider.complete(
+            model,
+            "You are a connectivity probe. Reply with the single word: ready.",
+            "Reply with the single word: ready.",
+            max_tokens=16,
+        )
+        results.append({"model": model, "response": response})
+        status = "ok" if response.ok else "FAIL"
+        _print(f"      preflight {status}  {model}"
+               + ("" if response.ok else f"  ({response.error[:90]})"))
+    failed = [r for r in results if not r["response"].ok]
+    if failed and not force:
+        first = failed[0]["response"]
+        from .diagnose import classify
+
+        diag = classify(first.error)
+        _print("")
+        _print("refusing to run: a model failed its probe, so every call would fail too.")
+        _print(f"  model:  {failed[0]['model']}")
+        _print(f"  class:  {diag.category}")
+        _print(f"  cause:  {diag.cause}")
+        _print(f"  fix:    {diag.fix}")
+        _print("  use --skip-preflight to override (NOT recommended: it spends requests)")
+        return False, results
+    return True, results
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """One cheap call to prove the endpoint, key, and model actually work.
 
@@ -418,6 +466,66 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     _print("Do not run the full experiment until this passes; every call would fail the same way.")
     return 1
 
+
+def cmd_models(args: argparse.Namespace) -> int:
+    """List models currently free on the endpoint, straight from the API.
+
+    Model ids change constantly. Guessing one from memory is how a run burns its
+    whole daily allowance on 404s.
+    """
+    api_key = load_api_key(args.key_file)
+    if not api_key:
+        _print(f"error: no API key found. Set {KEY_ENV} or put it in {args.key_file}.")
+        return 2
+
+    base = args.base_url or os.environ.get(BASE_URL_ENV, "") or "https://openrouter.ai/api/v1"
+    url = base.rstrip("/")
+    if not url.endswith("/models"):
+        url = url[:-len("/chat/completions")] if url.endswith("/chat/completions") else url
+        url = f"{url}/models"
+
+    request = urllib.request.Request(
+        url, headers={"Authorization": f"Bearer {api_key}"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8", errors="replace"))
+    except Exception as error:  # noqa: BLE001 - report, do not raise
+        from .diagnose import classify
+
+        diag = classify(f"{type(error).__name__}: {error}")
+        _print(f"FAIL  could not list models from {url}")
+        _print(f"      {type(error).__name__}: {error}")
+        _print(f"      class: {diag.category}")
+        _print(f"      fix:   {diag.fix}")
+        return 1
+
+    rows = payload.get("data") or []
+    free = []
+    for item in rows:
+        pricing = item.get("pricing") or {}
+        try:
+            prompt = float(pricing.get("prompt", "1"))
+            completion = float(pricing.get("completion", "1"))
+        except (TypeError, ValueError):
+            continue
+        if prompt == 0 and completion == 0:
+            free.append((item.get("id", ""), item.get("context_length") or 0))
+
+    free.sort()
+    _print(f"{len(free)} model(s) currently at zero cost on {url}")
+    _print("")
+    shown = free[: args.limit] if args.limit else free
+    for model_id, context in shown:
+        _print(f"  {model_id}   (context {context})")
+    if args.limit and len(free) > args.limit:
+        _print(f"  ... {len(free) - args.limit} more (raise --limit)")
+    _print("")
+    _print("Pick ONE id and copy it exactly. Do not use openrouter/free (a router).")
+    if free:
+        _print(f"Try: python3 -m council_engine.cli doctor --model {shown[0][0]!r}")
+    return 0
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="council_engine", description="Deterministic Council Engine")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -446,6 +554,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--out", default=str(DEFAULT_OUT))
     p_run.add_argument("--name", default="latest")
     p_run.add_argument("--key-file", default=str(DEFAULT_KEY_FILE))
+    p_run.add_argument("--skip-preflight", action="store_true")
     p_run.add_argument(
         "--base-url",
         default="",
@@ -466,6 +575,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--base-url", default="")
     p_rec.add_argument("--records-dir", default=str(RECORDS_DIR))
     p_rec.add_argument("--note", default="", help="short human note stored with the record")
+    p_rec.add_argument("--allow-router", action="store_true")
+    p_rec.add_argument("--skip-preflight", action="store_true",
+                       help="run without probing each model first (spends requests blindly)")
     p_rec.set_defaults(func=cmd_record)
 
     p_rep = sub.add_parser("replay", help="re-run a recorded protocol with no network")
@@ -476,6 +588,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--lenient", action="store_true",
                        help="treat missing entries as failures instead of stopping")
     p_rep.set_defaults(func=cmd_replay)
+
+    p_models = sub.add_parser("models", help="list models that are currently free")
+    p_models.add_argument("--key-file", default=str(DEFAULT_KEY_FILE))
+    p_models.add_argument("--base-url", default="")
+    p_models.add_argument("--limit", type=int, default=40)
+    p_models.set_defaults(func=cmd_models)
 
     p_doc = sub.add_parser("doctor", help="one cheap call to test endpoint, key, and model")
     p_doc.add_argument("--model", default="", help="model id to probe (required)")
