@@ -70,12 +70,67 @@ class Provider(Protocol):
         ...
 
 
+PLACEHOLDER_MARKERS = ("REPLACE", "YOUR_OWN_KEY", "YOUR_KEY", "xxxx", "<", ">")
+
+
+def clean_key(raw: str) -> str:
+    """Normalise a key value pasted by a human.
+
+    Handles the mistakes that actually happen: a whole ``KEY=value`` env line
+    copied in, surrounding quotes, an inline ``# comment``, and stray whitespace.
+    """
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    # An entire env line: OPENROUTER_API_KEY=sk-or-v1-...
+    if "=" in value and not value.startswith("sk-or-v1-"):
+        value = value.split("=", 1)[1].strip()
+    # Trailing inline comment
+    for marker in (" #", "\t#"):
+        if marker in value:
+            value = value.split(marker, 1)[0].strip()
+    # Surrounding quotes of any flavour
+    value = value.strip().strip("\"'").strip()
+    return value
+
+
+def validate_key_shape(key: str) -> tuple[bool, str, str]:
+    """Return (ok, problem, fix). Never includes the key itself in output."""
+    if not key:
+        return False, "no key value", f"Set {KEY_ENV} or put the key in .env.local."
+    if not key.startswith("sk-or-v1-"):
+        return (
+            False,
+            f"does not start with 'sk-or-v1-' (got {len(key)} chars starting {key[:6]!r})",
+            "Copy only the key itself, not the surrounding 'OPENROUTER_API_KEY=' text or quotes.",
+        )
+    body = key[len("sk-or-v1-"):]
+    if any(ch.isspace() for ch in key):
+        return False, "contains whitespace", "Remove spaces or line breaks from the key."
+    if not body:
+        return False, "has no value after 'sk-or-v1-'", "The key was truncated when copied."
+    if any(marker in key.upper() for marker in PLACEHOLDER_MARKERS):
+        return (
+            False,
+            "is still the example placeholder from .env.example",
+            "Replace the placeholder with your real key from openrouter.ai/keys.",
+        )
+    if len(body) < 32:
+        return (
+            False,
+            f"looks truncated ({len(body)} chars after the prefix, expected 32+)",
+            "Recopy the full key; a partial paste is the usual cause.",
+        )
+    return True, "", ""
+
+
 def load_api_key(path: str | None = None) -> str:
     """Read the key from the environment first, then from a local key file.
 
-    The key is never logged and never written by this module.
+    The value is normalised with clean_key(). The key is never logged and never
+    written by this module.
     """
-    value = os.environ.get(KEY_ENV, "").strip()
+    value = clean_key(os.environ.get(KEY_ENV, ""))
     if value:
         return value
     if path and os.path.exists(path):
@@ -83,7 +138,7 @@ def load_api_key(path: str | None = None) -> str:
             for line in handle:
                 line = line.strip()
                 if line and not line.startswith("#"):
-                    return line
+                    return clean_key(line)
     return ""
 
 
@@ -137,6 +192,14 @@ class OpenRouterProvider:
         self.app_referer = app_referer
         self._transport = transport or urllib.request.urlopen
         self.base_url = normalize_base_url(base_url or os.environ.get(BASE_URL_ENV, "") or OPENROUTER_URL)
+
+    def header_report(self) -> str:
+        """Describe the Authorization header without revealing the key."""
+        header = f"Bearer {self._api_key}"
+        return (
+            f"Authorization header prepared: {len(header)} chars, "
+            f"starts 'Bearer sk-or-v1-', key length {len(self._api_key)}"
+        )
 
     def __repr__(self) -> str:  # never leak the key through repr/logs
         return f"OpenRouterProvider(base_url={self.base_url!r}, timeout={self.timeout}, retries={self.retries})"
@@ -197,6 +260,14 @@ class OpenRouterProvider:
                 except Exception:  # noqa: BLE001 - best effort only
                     detail = ""
                 last_error = scrub_secrets(f"HTTP {error.code}: {detail}")
+                if error.code == 401:
+                    # Distinguish "header never arrived" from "credentials rejected":
+                    # the operator needs to know which side to fix.
+                    last_error += (
+                        " [diagnostic: Authorization header WAS prepared with a "
+                        f"{len(self._api_key)}-character key; if the server reports it as "
+                        "missing, the header was stripped in transit]"
+                    )
                 if error.code in (400, 401, 403, 404):
                     break  # retrying will not fix a bad key or unknown model
             except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as error:

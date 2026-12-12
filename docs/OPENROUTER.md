@@ -45,6 +45,24 @@ ok    model: replied 'ready' in 412 ms
 READY. The experiment should run.
 ```
 
+### If you see `401 Missing Authentication header`
+
+This is **not** the same as `401 invalid api key`. The second means the server read
+your key and rejected it. The first means the server received **no Authorization
+header at all** — your key was never transmitted.
+
+Two causes, in order of likelihood:
+
+1. **The key value is malformed on disk.** Copying the whole `OPENROUTER_API_KEY=...`
+   line, surrounding quotes, or a trailing `# comment` all produce this. `doctor` now
+   cleans these automatically and validates the shape *before* sending, so it will
+   tell you plainly instead of spending a request.
+2. **Something stripped the header in transit.** TLS-inspecting proxies and some VPN
+   clients drop custom headers. `doctor` prints
+   `Authorization header prepared: 80 chars, starts 'Bearer sk-or-v1-', key length 73`
+   — if that line appears and the server still says the header is missing, your network
+   is removing it. Try another network, or set `HTTPS_PROXY` to reach the proxy directly.
+
 ### If you see 48/48 failures
 
 That is the signature of the endpoint being unreachable, **not** a bad key. The

@@ -70,10 +70,24 @@ _RULES: tuple[tuple[str, Diagnosis], ...] = (
         ),
     ),
     (
+        "missing authentication header",
+        Diagnosis(
+            "OpenRouter received no Authorization header, or an empty one. The request "
+            "reached the server, so the network is fine — the header was dropped or the "
+            "key value was malformed. A proxy or VPN doing TLS inspection can strip it; "
+            "so can a key value containing quotes, spaces, or a pasted 'KEY=' prefix.",
+            "Run `doctor` again: it now validates the key shape before sending. If the "
+            "shape is valid, your proxy/VPN is stripping the header — try another network "
+            "or set HTTPS_PROXY to the proxy explicitly.",
+            False,
+            "auth",
+        ),
+    ),
+    (
         "http 401",
         Diagnosis(
-            "Unauthorized. The API key is missing, malformed, revoked, or belongs to a "
-            "different account.",
+            "The server rejected the credentials. The key is revoked, belongs to another "
+            "account, or has no access to this model.",
             "Confirm the key starts with `sk-or-v1-` and is current at "
             "openrouter.ai/keys. Rotate it if it was ever exposed.",
             False,

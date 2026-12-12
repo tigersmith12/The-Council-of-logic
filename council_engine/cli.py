@@ -18,7 +18,14 @@ from pathlib import Path
 
 from .codex import BOUNDARY, CODEX_VERSION, seed_codex
 from .members import derive_members, members_table, verify_birth
-from .providers import KEY_ENV, ProviderError, build_provider, load_api_key
+from .providers import (
+    KEY_ENV,
+    ProviderError,
+    build_provider,
+    clean_key,
+    load_api_key,
+    validate_key_shape,
+)
 from .queries import ALL_QUERIES
 from .recording import (
     RECORDS_DIR,
@@ -347,7 +354,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if not api_key:
         _print(f"FAIL  key: none found. Set {KEY_ENV} or put it in {args.key_file}.")
         return 2
-    _print("ok    key: loaded (value not shown)")
+    ok, problem, fix = validate_key_shape(api_key)
+    if not ok:
+        _print(f"FAIL  key: {problem}")
+        _print(f"      fix: {fix}")
+        _print("      Nothing was sent; this saves a failing request.")
+        return 2
+    _print(f"ok    key: shape valid ({len(api_key)} chars, prefix sk-or-v1-)")
 
     try:
         provider = build_provider("openrouter", api_key=api_key, base_url=args.base_url)
@@ -355,6 +368,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         _print(f"FAIL  endpoint: {error}")
         return 2
     _print(f"ok    endpoint: {getattr(provider, 'base_url', '(offline)')}")
+    if hasattr(provider, "header_report"):
+        _print(f"      {provider.header_report()}")
 
     _print(f"      trying model {args.model} ...")
     response = provider.complete(
@@ -376,6 +391,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     diag = classify(response.error)
     _print("FAIL  model: no usable response")
     _print(f"      error:  {response.error[:300]}")
+    _print(f"      class:  {diag.category}")
     _print(f"      cause:  {diag.cause}")
     _print(f"      fix:    {diag.fix}")
     _print(f"      retryable: {'yes' if diag.retryable else 'no'}")

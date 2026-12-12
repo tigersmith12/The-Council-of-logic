@@ -209,3 +209,65 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("auth", out)
         self.assertIn("Do not run the full experiment", out)
+
+
+class KeyShapeTests(unittest.TestCase):
+    """A key that cannot work must be rejected before a request is spent."""
+
+    GOOD = "sk-or-v1-" + "a" * 64
+
+    def test_valid_key_passes(self):
+        from council_engine.providers import validate_key_shape
+        self.assertTrue(validate_key_shape(self.GOOD)[0])
+
+    def test_rejects_missing_prefix(self):
+        from council_engine.providers import validate_key_shape
+        ok, problem, fix = validate_key_shape("abcdef123456")
+        self.assertFalse(ok)
+        self.assertIn("sk-or-v1-", problem)
+        self.assertTrue(fix)
+
+    def test_rejects_placeholder(self):
+        from council_engine.providers import validate_key_shape
+        ok, problem, _ = validate_key_shape("sk-or-v1-REPLACE_WITH_YOUR_OWN_KEY")
+        self.assertFalse(ok)
+        self.assertIn("placeholder", problem)
+
+    def test_rejects_truncated(self):
+        from council_engine.providers import validate_key_shape
+        self.assertFalse(validate_key_shape("sk-or-v1-abc")[0])
+
+    def test_rejects_empty(self):
+        from council_engine.providers import validate_key_shape
+        self.assertFalse(validate_key_shape("")[0])
+
+    def test_problem_text_never_contains_the_key(self):
+        from council_engine.providers import validate_key_shape
+        secret = "sk-or-v1-" + "z" * 64 + "  # trailing"
+        ok, problem, fix = validate_key_shape(secret)
+        self.assertNotIn("z" * 20, problem + fix)
+
+    def test_clean_key_handles_human_paste_errors(self):
+        from council_engine.providers import clean_key
+        self.assertEqual(clean_key("OPENROUTER_API_KEY=" + self.GOOD), self.GOOD)
+        self.assertEqual(clean_key('"' + self.GOOD + '"'), self.GOOD)
+        self.assertEqual(clean_key(self.GOOD + "  # mine"), self.GOOD)
+        self.assertEqual(clean_key("  " + self.GOOD + "\n"), self.GOOD)
+
+    def test_cleaned_env_line_then_validates(self):
+        from council_engine.providers import clean_key, validate_key_shape
+        messy = "OPENROUTER_API_KEY=" + self.GOOD
+        self.assertTrue(validate_key_shape(clean_key(messy))[0])
+
+    def test_missing_header_error_is_classified_and_distinct_from_rejected(self):
+        from council_engine.diagnose import classify
+        missing = classify('HTTP 401: {"error":{"message":"Missing Authentication header"}}')
+        rejected = classify("HTTP 401: invalid api key")
+        self.assertEqual(missing.category, "auth")
+        self.assertEqual(rejected.category, "auth")
+        # The causes must differ, because the fixes differ: "the header never
+        # arrived" is a transport problem; "credentials rejected" is a key problem.
+        self.assertNotEqual(missing.cause, rejected.cause)
+        self.assertIn("no authorization header", missing.cause.lower())
+        self.assertIn("proxy", missing.fix.lower())
+        self.assertNotIn("proxy", rejected.fix.lower())
