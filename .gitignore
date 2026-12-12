@@ -1,0 +1,36 @@
+# Dependencies and environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Build outputs
+build/
+dist/
+out/
+target/
+coverage/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+# Local-only API key file used by council_engine (NEVER commit)
+.env.local
+secrets/
+reports/*.local.*
+
+# Generated run artefacts stay local by default
+reports/*.json
+reports/*.md
+!reports/README.md
+
+# Logs and OS metadata
+*.log
+.DS_Store
+Thumbs.db

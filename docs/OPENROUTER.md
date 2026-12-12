@@ -1,0 +1,104 @@
+# Running the live experiment on OpenRouter
+
+## Why you have to run this part
+
+The agent's sandbox can reach GitHub, npm, and PyPI. It **cannot** reach
+`openrouter.ai` — DNS resolves, but every TLS connection is refused by the sandbox
+egress allowlist. That was tested directly, not assumed. So the engine is complete and
+tested, but the live model output has to come from your machine.
+
+## 1. Store the key (once)
+
+```bash
+cp .env.example .env.local
+# edit .env.local and replace the placeholder with your real key
+```
+
+`.env.local` is git-ignored. Never put the key in a tracked file, a test, a commit
+message, or a screenshot. The engine also accepts the key from the environment:
+
+```bash
+export OPENROUTER_API_KEY="sk-or-v1-..."
+```
+
+The CLI prints `provider: openrouter (key loaded, value not shown)` and never echoes it.
+`scrub_secrets()` removes any key-shaped text from stored model output and error bodies.
+
+> The key pasted in chat should be treated as exposed. If this transcript is stored or
+> shared anywhere, rotate it at openrouter.ai and use the new one here.
+
+## 2. Probe cheaply first
+
+Free endpoints rate-limit and occasionally vanish. Start with one query, one kind:
+
+```bash
+python3 -m council_engine.cli run \
+  --provider openrouter \
+  --models "deepseek/deepseek-chat-v3-0324:free" \
+  --kinds logical --limit 1 \
+  --name probe
+```
+
+Then read `reports/probe.md`. Check, in this order:
+
+1. `failures` in the terminal warning line.
+2. Whether the answers actually reason, or only restate the question.
+3. Whether any member produced a `SCORES:` block (needed for ranking to mean anything).
+
+## 3. Choosing models
+
+Model ids change. Rather than hard-code a list that goes stale, the CLI takes them:
+
+```bash
+# one model shared by all six members (isolates the effect of the mandate)
+--models "model-a:free"
+
+# rotate different models across members (tests whether the mandate or the model dominates)
+--models "model-a:free,model-b:free,model-c:free"
+```
+
+With `--models a,b,c`, positions 1–6 receive a, b, c, a, b, c. That is deliberate and
+deterministic, and it makes the confound visible instead of hidden.
+
+To see what is currently free, check `https://openrouter.ai/models?max_price=0` in a
+browser. Anything with a `:free` suffix is a free-tier variant.
+
+## 4. Full run
+
+```bash
+python3 -m council_engine.cli run \
+  --provider openrouter \
+  --models "deepseek/deepseek-chat-v3-0324:free" \
+  --kinds logical,political_nature \
+  --name live
+```
+
+Cost and time: 10 queries × 6 members = 60 isolation calls, plus 6 self-introductions,
+6 peer introductions, 60 judging calls, and 60 collective calls. That is ~192 requests.
+On free tier this takes a while and may hit rate limits; the client retries twice with
+backoff and counts what it loses.
+
+Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
+
+## 5. Reading the result honestly
+
+- A high score means "conforms to the six stated criteria, as judged by a model". It
+  does not mean "true".
+- If one model is shared by all six members, agreement between members is partly the
+  model agreeing with itself. Say so when reporting.
+- Divergence is the interesting signal. If all six answer identically, the mandate
+  prompts are not doing work, and the council is decorative.
+- `POSITION:` and `MEMBER ...` blocks are parsed defensively. Unparseable output scores
+  zero, which will look like a bad member. Check whether it was a bad answer or a bad
+  format before drawing conclusions.
+
+## 6. If it fails
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `no API key found` | key not in env or `.env.local` | recheck step 1 |
+| `HTTP 401/403` | key invalid or revoked | rotate at openrouter.ai |
+| `HTTP 404` | model id gone | pick another `:free` id |
+| `HTTP 429` | free-tier rate limit | `--limit 1`, wait, or add credit |
+| All answers empty | endpoint returns nothing | try another model before blaming the engine |
+| `reports/*.md` full of "failed" | outages mid-run | rerun with fewer queries |

@@ -1,0 +1,370 @@
+"""Run orchestration for the Council Engine.
+
+The experiment is a fixed sequence of phases. Each phase records its inputs,
+outputs, and provenance so the whole run can be audited or reproduced.
+
+Phase map
+---------
+0. seed        Build the codex, verify it is six equal parts, record its digest.
+1. birth       Derive six members from the seed. Verify shared provenance.
+2. isolation   Each member answers every query alone, with no sight of the others.
+3. self        Each member is introduced to itself.
+4. peers       Each member is introduced to the other five.
+5. rank_self   Each member ranks the isolation answers independently (own excluded).
+6. rank_all    Scores are aggregated into a collective ranking.
+7. collective  Members see the rankings and produce positions as one body.
+
+Determinism: no timestamps are written into the artefacts, model temperature is
+0 where the provider supports it, and all ordering is explicit.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Iterable, Mapping, Sequence
+
+from .codex import Codex, digest, rank_members, rubric_ids, score_total, seed_codex
+from .members import Member, derive_members, verify_birth
+from .providers import ModelResponse, Provider, scrub_secrets
+from .queries import ALL_QUERIES, INTRO_PEER, INTRO_SELF, Query, by_kind
+from . import scoring
+
+
+@dataclass
+class RunConfig:
+    provider: str = "offline"
+    models: tuple[str, ...] = ()
+    kinds: tuple[str, ...] = ("logical", "political_nature")
+    max_queries_per_kind: int = 0  # 0 means all
+    max_tokens: int = 600
+    seed: int = 0
+    collective: bool = True
+
+    def selected_queries(self) -> list[Query]:
+        selected: list[Query] = []
+        for kind in self.kinds:
+            queries = list(by_kind(kind))
+            if self.max_queries_per_kind > 0:
+                queries = queries[: self.max_queries_per_kind]
+            selected.extend(queries)
+        return selected
+
+
+Progress = Callable[[str], None]
+
+
+def _noop(message: str) -> None:
+    return None
+
+
+@dataclass
+class Run:
+    config: RunConfig
+    codex_digest: str
+    members: list[dict] = field(default_factory=list)
+    answers: dict = field(default_factory=dict)
+    introductions: dict = field(default_factory=dict)
+    peer_introductions: dict = field(default_factory=dict)
+    rankings: dict = field(default_factory=dict)
+    collective: dict = field(default_factory=dict)
+    calls: int = 0
+    failures: int = 0
+
+    def as_dict(self) -> dict:
+        return {
+            "schema": "council-engine/run/1",
+            "codex_digest": self.codex_digest,
+            "config": {
+                "provider": self.config.provider,
+                "models": list(self.config.models),
+                "kinds": list(self.config.kinds),
+                "max_queries_per_kind": self.config.max_queries_per_kind,
+                "max_tokens": self.config.max_tokens,
+                "collective": self.config.collective,
+            },
+            "calls": self.calls,
+            "failures": self.failures,
+            "members": self.members,
+            "answers": self.answers,
+            "introductions": self.introductions,
+            "peer_introductions": self.peer_introductions,
+            "rankings": self.rankings,
+            "collective": self.collective,
+        }
+
+
+class CouncilRunner:
+    def __init__(
+        self,
+        provider: Provider,
+        config: RunConfig,
+        codex: Codex | None = None,
+        progress: Progress = _noop,
+    ):
+        self.provider = provider
+        self.config = config
+        self.codex = codex or seed_codex()
+        self.progress = progress
+        self.run = Run(config=config, codex_digest=self.codex.digest)
+        self._members: list[Member] = []
+
+    # -- helpers ---------------------------------------------------------
+    def _model_for(self, position: int) -> str:
+        models = self.config.models
+        if not models:
+            return "offline"
+        return models[(position - 1) % len(models)]
+
+    def _ask(self, member: Member, user: str, *, max_tokens: int | None = None) -> ModelResponse:
+        response = self.provider.complete(
+            self._model_for(member.position),
+            member.system_prompt,
+            scrub_secrets(user),
+            max_tokens=max_tokens or self.config.max_tokens,
+        )
+        self.run.calls += 1
+        if not response.ok:
+            self.run.failures += 1
+        return response
+
+    # -- phases ----------------------------------------------------------
+    def phase_seed(self) -> None:
+        problems = self.codex.validate()
+        if problems:
+            raise ValueError("Seed codex is invalid: " + "; ".join(problems))
+        self.progress(f"seed verified: digest {self.codex.short_digest}, 6 equal articles")
+
+    def phase_birth(self) -> None:
+        self._members = derive_members(self.codex)
+        problems = verify_birth(self._members, self.codex)
+        if problems:
+            raise ValueError("Birth verification failed: " + "; ".join(problems))
+        self.run.members = [
+            {
+                "id": m.id,
+                "article_id": m.article_id,
+                "name": m.name,
+                "algorithm": m.algorithm,
+                "mandate": m.mandate,
+                "position": m.position,
+                "seed_digest": m.seed_digest,
+                "fingerprint": m.fingerprint(),
+            }
+            for m in self._members
+        ]
+        self.progress(f"birth verified: {len(self._members)} members from one seed")
+
+    def phase_isolation(self, queries: Sequence[Query]) -> None:
+        for query in queries:
+            self.progress(f"isolation: {query.id} ({query.kind})")
+            self.run.answers[query.id] = {"query": query.as_dict(), "responses": {}}
+            for member in self._members:
+                response = self._ask(member, query.text)
+                self.run.answers[query.id]["responses"][member.id] = {
+                    "model": response.model,
+                    "text": scrub_secrets(response.text),
+                    "ok": response.ok,
+                    "error": scrub_secrets(response.error),
+                    "failed": scoring.is_failure(response.ok, response.text),
+                    "scores": scoring.parse_scores(response.text),
+                }
+
+    def phase_self_introduction(self) -> None:
+        for member in self._members:
+            self.progress(f"self-introduction: {member.id}")
+            response = self._ask(member, INTRO_SELF)
+            self.run.introductions[member.id] = {
+                "model": response.model,
+                "text": scrub_secrets(response.text),
+                "ok": response.ok,
+                "failed": scoring.is_failure(response.ok, response.text),
+            }
+
+    def phase_peer_introductions(self) -> None:
+        roster_lines = [
+            f"- {m.id} ({m.article_id} {m.name}): {m.mandate}" for m in self._members
+        ]
+        roster = "\n".join(roster_lines)
+        for member in self._members:
+            self.progress(f"peer-introduction: {member.id}")
+            prompt = f"{INTRO_PEER}\n\nCOUNCIL ROSTER\n{roster}"
+            response = self._ask(member, prompt)
+            self.run.peer_introductions[member.id] = {
+                "model": response.model,
+                "text": scrub_secrets(response.text),
+                "ok": response.ok,
+                "failed": scoring.is_failure(response.ok, response.text),
+            }
+
+    def _judge_prompt(self, query: Query, answers: Mapping[str, dict], judge_id: str) -> str:
+        blocks = []
+        for member_id, payload in answers.items():
+            if member_id == judge_id:
+                continue
+            blocks.append(f"--- ANSWER BY {member_id} ---\n{payload['text'] or '(no answer)'}")
+        rubric = "\n".join(f"  {key}" for key in rubric_ids())
+        return (
+            "You are scoring other members' answers. You are not being scored here.\n"
+            f"QUESTION\n{query.text}\n\n"
+            + "\n\n".join(blocks)
+            + "\n\nScore each answer from 0 to 5 on every rubric dimension:\n"
+            + rubric
+            + "\n\nReply with one block per member, exactly:\n"
+            "MEMBER <member-id>: validity=<n> grounding=<n> alternatives=<n> "
+            "symmetry=<n> purpose=<n> revisability=<n>\n"
+            "Then, once: POSITION: <the best answer's member-id>. No other text."
+        )
+
+    @staticmethod
+    def _parse_judge_block(text: str) -> dict[str, dict[str, int]]:
+        parsed: dict[str, dict[str, int]] = {}
+        for line in (text or "").splitlines():
+            stripped = line.strip()
+            if not stripped.upper().startswith("MEMBER "):
+                continue
+            head, _, tail = stripped.partition(":")
+            member_id = head.split()[1].strip()
+            scores = scoring.parse_scores("SCORES: " + tail)
+            if member_id and scores:
+                parsed[member_id] = scores
+        return parsed
+
+    def phase_ranking(self, queries: Sequence[Query]) -> None:
+        """Each member judges the others independently; then aggregate."""
+        per_query_independent: dict[str, dict] = {}
+        pooled: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
+
+        for query in queries:
+            entry = self.run.answers.get(query.id)
+            if not entry:
+                continue
+            self.progress(f"independent ranking: {query.id}")
+            judge_scores: dict[str, dict] = {}
+            for judge in self._members:
+                response = self._ask(
+                    judge,
+                    self._judge_prompt(query, entry["responses"], judge.id),
+                    max_tokens=500,
+                )
+                parsed = self._parse_judge_block(response.text)
+                parsed = {k: v for k, v in parsed.items() if k != judge.id and k in entry["responses"]}
+                judge_scores[judge.id] = {
+                    "ok": response.ok,
+                    "model": response.model,
+                    "scores": parsed,
+                    "position": scoring.parse_position(response.text),
+                }
+                for member_id, scores in parsed.items():
+                    pooled[member_id].append(scores)
+
+            per_query_independent[query.id] = {
+                "judges": judge_scores,
+                "collective": scoring.build_ranking(
+                    {
+                        member_id: _mean_scores(pooled[member_id])
+                        for member_id in pooled
+                        if pooled[member_id]
+                    }
+                ),
+            }
+
+        # Independent ranking: one ranking per member, pooled across all queries.
+        independent = {}
+        for member in self._members:
+            # Member scores others while judging; its own score comes from peers.
+            independent[member.id] = scoring.build_ranking(
+                {
+                    other: _mean_scores(pooled[other])
+                    for other in pooled
+                    if other != member.id and pooled[other]
+                }
+            )
+
+        self.run.rankings = {
+            "per_query": per_query_independent,
+            "independent": independent,
+            "collective": scoring.build_ranking(
+                {member_id: _mean_scores(scores) for member_id, scores in pooled.items() if scores}
+            ),
+            "pooled_raw": {member_id: list(scores) for member_id, scores in pooled.items()},
+        }
+
+    def phase_collective(self, queries: Sequence[Query]) -> None:
+        if not self.config.collective:
+            return
+        collective_scores: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
+        for query in queries:
+            entry = self.run.answers.get(query.id)
+            if not entry:
+                continue
+            self.progress(f"collective position: {query.id}")
+            answers_text = "\n\n".join(
+                f"--- {member_id} ---\n{payload['text']}"
+                for member_id, payload in entry["responses"].items()
+            )
+            aggregate = self.run.rankings.get("per_query", {}).get(query.id, {}).get("collective", {})
+            ranking_text = ", ".join(
+                f"{row['member']}={row['score']}" for row in aggregate.get("ranking", [])
+            ) or "unranked"
+            prompt = (
+                f"COLLECTIVE SESSION\nQUESTION\n{query.text}\n\nANSWERS\n{answers_text}\n\n"
+                f"PEER RANKING (mean rubric total)\n{ranking_text}\n\n"
+                "Act as one body. Produce a single council position that keeps what survived "
+                "scrutiny and names what is still disputed. End with:\n"
+                "POSITION: <one sentence>\n"
+                "SCORES: validity=<n> grounding=<n> alternatives=<n> symmetry=<n> "
+                "purpose=<n> revisability=<n>"
+            )
+            body = []
+            for member in self._members:
+                response = self._ask(member, prompt)
+                body.append(
+                    {
+                        "member": member.id,
+                        "model": response.model,
+                        "text": scrub_secrets(response.text),
+                        "ok": response.ok,
+                        "failed": scoring.is_failure(response.ok, response.text),
+                        "position": scoring.parse_position(response.text),
+                        "scores": scoring.parse_scores(response.text),
+                    }
+                )
+                if response.ok and not scoring.is_failure(response.ok, response.text):
+                    scored = scoring.parse_scores(response.text)
+                    if scored:
+                        collective_scores[member.id].append(scored)
+            self.run.collective[query.id] = {"contributions": body}
+
+        self.run.collective["_aggregate"] = {
+            "per_member": {
+                member_id: scoring.aggregate_scores(scores)
+                for member_id, scores in collective_scores.items()
+            },
+            "council": scoring.build_ranking(
+                {member_id: _mean_scores(scores) for member_id, scores in collective_scores.items() if scores}
+            ),
+        }
+
+    # -- driver ----------------------------------------------------------
+    def execute(self) -> Run:
+        queries = self.config.selected_queries()
+        if not queries:
+            raise ValueError("No queries selected.")
+        self.phase_seed()
+        self.phase_birth()
+        self.phase_isolation(queries)
+        self.phase_self_introduction()
+        self.phase_peer_introductions()
+        self.phase_ranking(queries)
+        self.phase_collective(queries)
+        return self.run
+
+
+def _mean_scores(scores: Sequence[Mapping[str, int]]) -> dict[str, int]:
+    """Deterministic integer summary of several rubric dicts (integer mean)."""
+    if not scores:
+        return {key: 0 for key in rubric_ids()}
+    return {
+        key: int(round(sum(int(item.get(key, 0)) for item in scores) / len(scores)))
+        for key in rubric_ids()
+    }
