@@ -38,6 +38,9 @@ producing the identical report. This is how the engine is developed and audited
 without depending on network access:
 
 ```bash
+# Prove the endpoint, key, and model work — one call, not forty-eight
+python3 -m council_engine.cli doctor --model "<free-model-id>"
+
 python3 -m council_engine.cli record --models "<free-model-id>" --limit 2 --name baseline
 python3 -m council_engine.cli replay baseline        # offline, no key
 python3 -m council_engine.cli records                # list
@@ -68,7 +71,9 @@ Full instructions, model selection, and failure modes: [`docs/OPENROUTER.md`](do
    in the isolation phase. A test enforces it.
 3. **Failures are visible.** An empty, errored, or synthetic response scores zero and is
    counted. It can never be mistaken for agreement.
-4. **Replay is faithful.** A recorded run replays byte-identically offline; only
+4. **Failures explain themselves.** Every failed run reports the cause and the fix,
+   not just a count. `doctor` catches a broken endpoint in one call.
+5. **Replay is faithful.** A recorded run replays byte-identically offline; only
    the provenance line changes to say it was a replay. A test enforces this.
 
 ## What it does not claim
@@ -100,7 +105,7 @@ rendered from that same JSON. Reports are git-ignored by default.
 | Path | Purpose |
 |---|---|
 | `council_engine/` | the engine: codex, members, providers, scoring, runner, report, CLI |
-| `tests/` | 82 standard-library tests, no network |
+| `tests/` | 103 standard-library tests, no network |
 | `records/` | committed, replayable runs (key-scrubbed) |
 | `docs/` | `OPENROUTER.md` runbook, `METHOD.md` limitations |
 | `project.md` | stable project definition |

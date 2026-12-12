@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Mapping
 
 from .codex import rubric_ids
+from .diagnose import advice, summarise_failures
 from .members import members_table
 
 
@@ -47,6 +48,25 @@ def render_markdown(run: Mapping) -> str:
     lines.append(members_table(_member_objects(run.get("members", []))))
     lines.append("")
 
+    failures = summarise_failures(run.get("answers", {}))
+    if failures["total"]:
+        lines.append("## Why the failures happened")
+        lines.append("")
+        lines.append(f"**{failures['total']} of {run.get('calls')} calls failed** "
+                     f"across {failures['distinct']} distinct cause(s).")
+        lines.append("")
+        lines.append(f"> {advice(failures)}")
+        lines.append("")
+        lines.append("| Count | Error | Likely cause | Fix |")
+        lines.append("|---|---|---|---|")
+        for group in failures["groups"]:
+            error = group["error"].replace("|", "\\|")[:160] or "(no error text)"
+            diag = group["diagnosis"]
+            cause = diag["cause"].replace("|", "\\|")
+            fix = diag["fix"].replace("|", "\\|")
+            lines.append(f"| {group['count']} | `{error}` | {cause} | {fix} |")
+        lines.append("")
+
     lines.append("## Isolation answers")
     lines.append("")
     for query_id, entry in run.get("answers", {}).items():
@@ -60,14 +80,20 @@ def render_markdown(run: Mapping) -> str:
             body = payload.get("text", "").strip() or "(no text)"
             lines.append(f"**{member_id}** ({status}, `{payload.get('model')}`)")
             lines.append("")
+            if payload.get("failed") and payload.get("error"):
+                lines.append(f"> **Error:** `{payload['error'][:400]}`")
+                lines.append(">")
             lines.append(_quote(body))
             lines.append("")
 
     lines.append("## Introduction to self")
     lines.append("")
     for member_id, payload in run.get("introductions", {}).items():
-        lines.append(f"**{member_id}**")
+        lines.append(f"**{member_id}**" + (" — failed" if payload.get("failed") else ""))
         lines.append("")
+        if payload.get("failed") and payload.get("error"):
+            lines.append(f"> **Error:** `{payload['error'][:400]}`")
+            lines.append(">")
         lines.append(_quote(payload.get("text", "").strip() or "(no text)"))
         lines.append("")
 

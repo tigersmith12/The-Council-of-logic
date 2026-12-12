@@ -31,6 +31,7 @@ from .recording import (
     resolve_record,
     summarise_record,
 )
+from .diagnose import advice, summarise_failures
 from .report import render_markdown
 from .runner import CouncilRunner, RunConfig
 
@@ -161,7 +162,16 @@ def _run_and_write(runner, args: argparse.Namespace):
     _print(f"wrote {json_path}")
     _print(f"wrote {md_path}")
     if run.failures:
-        _print(f"warning: {run.failures}/{run.calls} model calls failed; see the report")
+        summary = summarise_failures(payload.get("answers", {}))
+        _print("")
+        _print(f"warning: {run.failures}/{run.calls} model calls failed")
+        if summary.get("total"):
+            _print(f"  isolation answers ({summary['total']} failed):")
+        for group in summary.get("groups", [])[:3]:
+            _print(f"  {group['count']}x {group['error'][:120]}")
+            _print(f"     cause: {group['diagnosis']['cause']}")
+        _print(f"  => {advice(summary)}")
+        _print(f"     full detail: {md_path}")
     return run, 0
 
 
@@ -327,6 +337,52 @@ def _current_version() -> str:
         return "0.01.001"
 
 
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """One cheap call to prove the endpoint, key, and model actually work.
+
+    Run this before a full experiment: it costs one request instead of forty-eight.
+    """
+    api_key = load_api_key(args.key_file)
+    if not api_key:
+        _print(f"FAIL  key: none found. Set {KEY_ENV} or put it in {args.key_file}.")
+        return 2
+    _print("ok    key: loaded (value not shown)")
+
+    try:
+        provider = build_provider("openrouter", api_key=api_key, base_url=args.base_url)
+    except ProviderError as error:
+        _print(f"FAIL  endpoint: {error}")
+        return 2
+    _print(f"ok    endpoint: {getattr(provider, 'base_url', '(offline)')}")
+
+    _print(f"      trying model {args.model} ...")
+    response = provider.complete(
+        args.model,
+        "You are a connectivity probe. Reply with the single word: ready.",
+        "Reply with the single word: ready.",
+        max_tokens=16,
+    )
+    if response.ok:
+        _print(f"ok    model: replied {response.text[:60]!r} in {response.latency_ms} ms")
+        _print("")
+        _print("READY. The experiment should run. Next:")
+        _print(f"  python3 -m council_engine.cli record --models {args.model} "
+               "--kinds logical --limit 1 --name baseline")
+        return 0
+
+    from .diagnose import classify
+
+    diag = classify(response.error)
+    _print("FAIL  model: no usable response")
+    _print(f"      error:  {response.error[:300]}")
+    _print(f"      cause:  {diag.cause}")
+    _print(f"      fix:    {diag.fix}")
+    _print(f"      retryable: {'yes' if diag.retryable else 'no'}")
+    _print("")
+    _print("Do not run the full experiment until this passes; every call would fail the same way.")
+    return 1
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="council_engine", description="Deterministic Council Engine")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -386,6 +442,12 @@ def build_parser() -> argparse.ArgumentParser:
                        help="treat missing entries as failures instead of stopping")
     p_rep.set_defaults(func=cmd_replay)
 
+    p_doc = sub.add_parser("doctor", help="one cheap call to test endpoint, key, and model")
+    p_doc.add_argument("--model", default="", help="model id to probe (required)")
+    p_doc.add_argument("--key-file", default=str(DEFAULT_KEY_FILE))
+    p_doc.add_argument("--base-url", default="")
+    p_doc.set_defaults(func=cmd_doctor)
+
     p_list = sub.add_parser("records", help="list recorded runs")
     p_list.add_argument("--records-dir", default=str(RECORDS_DIR))
     p_list.set_defaults(func=cmd_records)
@@ -401,6 +463,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "command", "") == "doctor" and not args.model:
+        _print("error: --model is required, for example --model deepseek/deepseek-chat-v3:free")
+        return 2
     return int(args.func(args))
 
 

@@ -27,7 +27,57 @@ The CLI prints `provider: openrouter (key loaded, value not shown)` and never ec
 > The key pasted in chat should be treated as exposed. If this transcript is stored or
 > shared anywhere, rotate it at openrouter.ai and use the new one here.
 
-## 2. Probe cheaply first
+## 2. Run `doctor` before anything expensive
+
+One request instead of forty-eight. If this fails, the full run will fail 48/48 in
+exactly the same way.
+
+```bash
+python3 -m council_engine.cli doctor --model "deepseek/deepseek-chat-v3:free"
+```
+
+Expected on success:
+
+```text
+ok    key: loaded (value not shown)
+ok    endpoint: https://openrouter.ai/api/v1/chat/completions
+ok    model: replied 'ready' in 412 ms
+READY. The experiment should run.
+```
+
+### If you see 48/48 failures
+
+That is the signature of the endpoint being unreachable, **not** a bad key. The
+report now prints a "Why the failures happened" table with the cause and the fix,
+and the terminal prints a one-line diagnosis at the end of the run.
+
+The most common case is this error:
+
+```text
+URLError: <urlopen error TLS/SSL connection has been closed (EOF)>
+```
+
+TLS died before any HTTP exchange happened, so your key was never even sent. Causes,
+in order of likelihood:
+
+- a VPN or corporate proxy intercepting TLS;
+- a firewall or DNS filter (Pi-hole, NextDNS, AdGuard) blocking `openrouter.ai`;
+- no route to the host from that network.
+
+Confirm with a direct check that bypasses Python entirely:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://openrouter.ai/api/v1/models
+```
+
+`200` means the network is fine and the problem is in the client — send me the output.
+`000` means the network is the problem, and no amount of key-fixing will help.
+
+Note: a run whose calls all failed still produces a **record**. That is deliberate —
+replay reproduces the failures faithfully. Do not commit such a record as evidence;
+re-record once `doctor` passes.
+
+## 3. Probe cheaply first
 
 Free endpoints rate-limit and occasionally vanish. Start with one query, one kind:
 
@@ -45,7 +95,7 @@ Then read `reports/probe.md`. Check, in this order:
 2. Whether the answers actually reason, or only restate the question.
 3. Whether any member produced a `SCORES:` block (needed for ranking to mean anything).
 
-## 3. Choosing models
+## 4. Choosing models
 
 Model ids change. Rather than hard-code a list that goes stale, the CLI takes them:
 
@@ -63,7 +113,7 @@ deterministic, and it makes the confound visible instead of hidden.
 To see what is currently free, check `https://openrouter.ai/models?max_price=0` in a
 browser. Anything with a `:free` suffix is a free-tier variant.
 
-## 4. Full run
+## 5. Full run
 
 ```bash
 python3 -m council_engine.cli run \
@@ -80,7 +130,7 @@ backoff and counts what it loses.
 
 Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
 
-## 5. Reading the result honestly
+## 6. Reading the result honestly
 
 - A high score means "conforms to the six stated criteria, as judged by a model". It
   does not mean "true".
@@ -92,7 +142,7 @@ Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
   zero, which will look like a bad member. Check whether it was a bad answer or a bad
   format before drawing conclusions.
 
-## 6. If it fails
+## 7. If it fails
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -103,7 +153,7 @@ Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
 | All answers empty | endpoint returns nothing | try another model before blaming the engine |
 | `reports/*.md` full of "failed" | outages mid-run | rerun with fewer queries |
 
-## 7. Using a different endpoint (LoreBary, Chutes, AI Studio, a local proxy)
+## 8. Using a different endpoint (LoreBary, Chutes, AI Studio, a local proxy)
 
 The client speaks the OpenAI chat-completions shape, so any compatible host works.
 Point it at the endpoint instead of OpenRouter's:
