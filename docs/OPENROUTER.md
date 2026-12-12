@@ -248,3 +248,13 @@ the model replies. Each of those alters the answers being scored, so the ranking
 measure the proxy's prompt layer, not the six mandates. It also puts an extra party in
 the path of a run whose whole point is auditability. Use it only if you have no other
 egress, and record the base URL in the report.
+
+### Reasoning models and ranking token budgets
+
+Reasoning can consume output tokens before any answer is returned. Since
+v0.01.009, `--max-tokens` applies to ranking calls as well as the other phases;
+the OpenRouter provider caps requests at 4096 tokens. A larger budget is not a
+guarantee that a model will return usable or correctly formatted scores. Inspect
+failures and the rankings before treating a run as complete. Existing recordings
+without an explicit ranking budget replay using their original 500-token cap;
+replay reproduces their failures rather than rerunning them.

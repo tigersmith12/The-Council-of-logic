@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Mapping
 
 from .codex import rubric_ids
-from .diagnose import advice, summarise_failures
+from .diagnose import advice, summarise_run_failures
 from .members import members_table
 
 
@@ -63,7 +63,7 @@ def render_markdown(run: Mapping) -> str:
             lines.append(f"- `{name}` — {count} call(s)")
         lines.append("")
 
-    failures = summarise_failures(run.get("answers", {}))
+    failures = summarise_run_failures(run)
     if failures["total"]:
         lines.append("## Why the failures happened")
         lines.append("")

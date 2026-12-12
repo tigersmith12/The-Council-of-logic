@@ -186,6 +186,7 @@ class Record:
             kinds=tuple(config.get("kinds", ("logical", "political_nature"))),
             max_queries_per_kind=int(config.get("max_queries_per_kind", 0)),
             max_tokens=int(config.get("max_tokens", 600)),
+            ranking_max_tokens=int(config.get("ranking_max_tokens", 500)),
             collective=bool(config.get("collective", True)),
         )
 
@@ -210,6 +211,7 @@ def build_record(
             "kinds": list(config.kinds),
             "max_queries_per_kind": config.max_queries_per_kind,
             "max_tokens": config.max_tokens,
+            "ranking_max_tokens": config.ranking_max_tokens,
             "collective": config.collective,
         },
         entries=dict(entries),

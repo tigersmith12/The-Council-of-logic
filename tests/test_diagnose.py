@@ -271,3 +271,33 @@ class KeyShapeTests(unittest.TestCase):
         self.assertIn("no authorization header", missing.cause.lower())
         self.assertIn("proxy", missing.fix.lower())
         self.assertNotIn("proxy", rejected.fix.lower())
+
+
+class AllPhaseFailureTests(unittest.TestCase):
+    def test_ranking_failure_reported_when_isolation_succeeds(self):
+        from council_engine.diagnose import summarise_run_failures
+        payload = {
+            "config": {"provider": "record", "models": []},
+            "codex_digest": "a" * 64, "calls": 2, "failures": 1,
+            "answers": {"L1": {"responses": {"m": {"ok": True, "failed": False}}}},
+            "rankings": {"per_query": {"L1": {"judges": {
+                "member-1": {"ok": False, "error": "empty completion: finish_reason=length"}
+            }}}},
+        }
+        summary = summarise_run_failures(payload)
+        self.assertEqual(summary["total"], 1)
+        self.assertIn("finish_reason=length", summary["groups"][0]["error"])
+        report = render_markdown(payload)
+        self.assertIn("1 of 2 calls failed", report)
+        self.assertIn("finish_reason=length", report)
+
+    def test_all_phases_counted_once(self):
+        from council_engine.diagnose import summarise_run_failures
+        failure = {"ok": False, "failed": True, "error": "failure"}
+        payload = {
+            "answers": {"L1": {"responses": {"m": failure}}},
+            "introductions": {"m": failure}, "peer_introductions": {"m": failure},
+            "rankings": {"per_query": {"L1": {"judges": {"m": failure}}}},
+            "collective": {"L1": {"contributions": [failure]}, "_aggregate": {}},
+        }
+        self.assertEqual(summarise_run_failures(payload)["total"], 5)

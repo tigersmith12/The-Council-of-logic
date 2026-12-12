@@ -37,6 +37,8 @@ class RunConfig:
     kinds: tuple[str, ...] = ("logical", "political_nature")
     max_queries_per_kind: int = 0  # 0 means all
     max_tokens: int = 600
+    # Legacy records had an implicit 500-token ranking cap.
+    ranking_max_tokens: int = 500
     seed: int = 0
     collective: bool = True
 
@@ -82,6 +84,7 @@ class Run:
                 "kinds": list(self.config.kinds),
                 "max_queries_per_kind": self.config.max_queries_per_kind,
                 "max_tokens": self.config.max_tokens,
+                "ranking_max_tokens": self.config.ranking_max_tokens,
                 "collective": self.config.collective,
             },
             "calls": self.calls,
@@ -185,6 +188,7 @@ class CouncilRunner:
                 "model": response.model,
                 "text": scrub_secrets(response.text),
                 "ok": response.ok,
+                "error": scrub_secrets(response.error),
                 "failed": scoring.is_failure(response.ok, response.text),
             }
 
@@ -201,6 +205,7 @@ class CouncilRunner:
                 "model": response.model,
                 "text": scrub_secrets(response.text),
                 "ok": response.ok,
+                "error": scrub_secrets(response.error),
                 "failed": scoring.is_failure(response.ok, response.text),
             }
 
@@ -252,12 +257,14 @@ class CouncilRunner:
                 response = self._ask(
                     judge,
                     self._judge_prompt(query, entry["responses"], judge.id),
-                    max_tokens=500,
+                    max_tokens=self.config.ranking_max_tokens,
                 )
                 parsed = self._parse_judge_block(response.text)
                 parsed = {k: v for k, v in parsed.items() if k != judge.id and k in entry["responses"]}
                 judge_scores[judge.id] = {
                     "ok": response.ok,
+                    "failed": not response.ok,
+                    "error": scrub_secrets(response.error),
                     "model": response.model,
                     "scores": parsed,
                     "position": scoring.parse_position(response.text),
@@ -332,6 +339,7 @@ class CouncilRunner:
                         "model": response.model,
                         "text": scrub_secrets(response.text),
                         "ok": response.ok,
+                        "error": scrub_secrets(response.error),
                         "failed": scoring.is_failure(response.ok, response.text),
                         "position": scoring.parse_position(response.text),
                         "scores": scoring.parse_scores(response.text),

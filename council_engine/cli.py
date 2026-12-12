@@ -40,7 +40,7 @@ from .recording import (
     resolve_record,
     summarise_record,
 )
-from .diagnose import advice, summarise_failures
+from .diagnose import advice, summarise_run_failures
 from .report import render_markdown
 from .runner import CouncilRunner, RunConfig
 
@@ -133,6 +133,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         kinds=kinds,
         max_queries_per_kind=args.limit,
         max_tokens=args.max_tokens,
+        ranking_max_tokens=args.max_tokens,
         collective=not args.no_collective,
     )
     runner = CouncilRunner(provider, config, progress=_print)
@@ -171,17 +172,14 @@ def _run_and_write(runner, args: argparse.Namespace):
     _print(f"wrote {json_path}")
     _print(f"wrote {md_path}")
     if run.failures:
-        summary = summarise_failures(payload.get("answers", {}))
+        summary = summarise_run_failures(payload)
         _print("")
         _print(f"warning: {run.failures}/{run.calls} model calls failed")
-        if summary.get("total"):
-            _print(f"  isolation answers only ({summary['total']} of "
-                   f"{run.failures} total failed):")
-            _print("  other phases may have failed for other reasons; see the report")
         for group in summary.get("groups", [])[:3]:
             _print(f"  {group['count']}x {group['error'][:120]}")
             _print(f"     cause: {group['diagnosis']['cause']}")
-        _print(f"  => {advice(summary)}")
+        if summary.get("total"):
+            _print(f"  => {advice(summary)}")
         _print(f"     full detail: {md_path}")
     return run, 0
 
@@ -220,6 +218,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         kinds=kinds,
         max_queries_per_kind=args.limit,
         max_tokens=args.max_tokens,
+        ranking_max_tokens=args.max_tokens,
         collective=not args.no_collective,
     )
     _print(f"provider: {base_url} (key loaded, value not shown)")
@@ -559,7 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--models", default="", help="comma-separated OpenRouter model ids")
     p_run.add_argument("--kinds", default="logical,political_nature")
     p_run.add_argument("--limit", type=int, default=0, help="max queries per kind (0 = all)")
-    p_run.add_argument("--max-tokens", type=int, default=600)
+    p_run.add_argument("--max-tokens", type=int, default=600, help="token budget for all phases, including ranking (OpenRouter caps at 4096)")
     p_run.add_argument("--no-collective", action="store_true")
     p_run.add_argument("--out", default=str(DEFAULT_OUT))
     p_run.add_argument("--name", default="latest")
@@ -577,7 +576,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--models", required=True, help="comma-separated model ids")
     p_rec.add_argument("--kinds", default="logical,political_nature")
     p_rec.add_argument("--limit", type=int, default=0)
-    p_rec.add_argument("--max-tokens", type=int, default=600)
+    p_rec.add_argument("--max-tokens", type=int, default=600, help="token budget for all phases, including ranking (OpenRouter caps at 4096)")
     p_rec.add_argument("--no-collective", action="store_true")
     p_rec.add_argument("--out", default=str(DEFAULT_OUT))
     p_rec.add_argument("--name", default="live")

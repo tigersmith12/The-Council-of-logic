@@ -235,6 +235,26 @@ def summarise_failures(answers: Mapping[str, Mapping]) -> dict:
     }
 
 
+def summarise_run_failures(run: Mapping) -> dict:
+    """Summarise failed provider calls from all phases, not just isolation."""
+    entries = list(run.get("answers", {}).values())
+    for phase in ("introductions", "peer_introductions"):
+        entries.append({"responses": run.get(phase, {})})
+    for query in run.get("rankings", {}).get("per_query", {}).values():
+        entries.append({"responses": query.get("judges", {})})
+    for query in run.get("collective", {}).values():
+        entries.append({"responses": {
+            str(i): contribution for i, contribution in enumerate(query.get("contributions", []))
+        }})
+    # The run's call failure count measures provider errors, not parsing failures.
+    responses = {}
+    for entry in entries:
+        for payload in entry.get("responses", {}).values():
+            if payload.get("ok") is False or ("ok" not in payload and payload.get("failed")):
+                responses[str(len(responses))] = {"failed": True, "error": payload.get("error", "")}
+    return summarise_failures({"all": {"responses": responses}})
+
+
 def advice(summary: Mapping) -> str:
     """One-line next action for a failed run."""
     if not summary or not summary.get("total"):

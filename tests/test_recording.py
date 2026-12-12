@@ -209,6 +209,30 @@ class ReplayTests(unittest.TestCase):
             json.dumps(self._without_provenance(replayed.as_dict()), sort_keys=True),
         )
 
+    def test_legacy_record_replays_with_old_500_token_rankings(self):
+        live_run, record = record_a_run()
+        record.config.pop("ranking_max_tokens")  # pre-upgrade record
+        replay = ReplayProvider(record.entries)
+        replayed = CouncilRunner(replay, record.to_run_config()).execute()
+        self.assertEqual(record.to_run_config().ranking_max_tokens, 500)
+        self.assertEqual(replay.misses, 0)
+        self.assertEqual(live_run.failures, replayed.failures)
+        self.assertEqual(live_run.rankings, replayed.rankings)
+
+    def test_new_ranking_budget_recorded_and_replayed(self):
+        new_config = config(max_tokens=2000, ranking_max_tokens=2000)
+        recorder = RecordingProvider(FakeLiveProvider())
+        live_run = CouncilRunner(recorder, new_config).execute()
+        record = build_record(name="new", entries=recorder.entries, config=new_config, provider="p")
+        judges = [e for e in record.entries.values() if e["prompt_preview"].startswith("You are scoring")]
+        self.assertEqual(len(judges), 6)
+        self.assertTrue(all(e["max_tokens"] == 2000 for e in judges))
+        self.assertEqual(record.config["ranking_max_tokens"], 2000)
+        replay = ReplayProvider(record.entries)
+        replayed = CouncilRunner(replay, record.to_run_config()).execute()
+        self.assertEqual(replay.misses, 0)
+        self.assertEqual(live_run.rankings, replayed.rankings)
+
     def test_replay_report_matches_original_body(self):
         live_run, record = record_a_run()
         replayed = CouncilRunner(ReplayProvider(record.entries), record.to_run_config()).execute()
@@ -300,3 +324,27 @@ class CodexGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CLITokenBudgetTests(unittest.TestCase):
+    def test_record_cli_applies_budget_to_judges(self):
+        from unittest.mock import patch
+        from council_engine.cli import build_parser
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = build_parser().parse_args([
+                "record", "--models", "m:free", "--kinds", "logical", "--limit", "1",
+                "--no-collective", "--max-tokens", "2000", "--name", "test",
+                "--out", tmp, "--records-dir", tmp,
+            ])
+            live = FakeLiveProvider()
+            with patch("council_engine.cli.load_api_key", return_value="test"), \
+                 patch("council_engine.cli.build_provider", return_value=live), \
+                 patch("council_engine.cli._preflight", return_value=(True, [])), \
+                 patch("council_engine.cli._print"):
+                self.assertEqual(args.func(args), 0)
+            record = load_record(Path(tmp) / "test.json")
+            judges = [e for e in record.entries.values()
+                      if e["prompt_preview"].startswith("You are scoring")]
+            self.assertEqual(len(judges), 6)
+            self.assertEqual({e["max_tokens"] for e in judges}, {2000})
