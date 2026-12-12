@@ -26,6 +26,17 @@ def render_markdown(run: Mapping) -> str:
     lines.append(f"- **Models:** `{', '.join(config.get('models', [])) or 'n/a'}`")
     lines.append(f"- **Seed codex digest:** `{run.get('codex_digest')}`")
     lines.append(f"- **Model calls:** {run.get('calls')} ({run.get('failures')} failed)")
+    source = run.get("source") or {}
+    if source:
+        kind = source.get("kind", "unknown")
+        if kind == "replay":
+            origin = source.get("record_provider") or source.get("record", "record")
+            lines.append(
+                f"- **Provenance:** replay of `{source.get('record')}` "
+                f"(recorded via `{origin}`) — no network was used"
+            )
+        else:
+            lines.append(f"- **Provenance:** recorded live via `{source.get('base_url', '')}`")
     lines.append("")
     lines.append("> A failed call is a missing observation, not evidence of agreement. "
                  "Scores below reflect only calls that returned usable text.")

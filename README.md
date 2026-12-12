@@ -31,6 +31,21 @@ python3 -m council_engine.cli run --provider offline --kinds logical --limit 1
 python3 -m unittest discover -s tests -t . -p 'test_*.py' -v
 ```
 
+## Record once, replay forever
+
+A live run can be captured and then re-run offline, with no key and no cost,
+producing the identical report. This is how the engine is developed and audited
+without depending on network access:
+
+```bash
+python3 -m council_engine.cli record --models "<free-model-id>" --limit 2 --name baseline
+python3 -m council_engine.cli replay baseline        # offline, no key
+python3 -m council_engine.cli records                # list
+python3 -m council_engine.cli commit-record baseline # local commit, no push
+```
+
+Details: [`records/README.md`](records/README.md).
+
 The offline provider returns text explicitly labelled as synthetic. It proves the
 mechanics; it does not pretend to reason.
 
@@ -45,7 +60,7 @@ python3 -m council_engine.cli run --provider openrouter \
 
 Full instructions, model selection, and failure modes: [`docs/OPENROUTER.md`](docs/OPENROUTER.md).
 
-## The three claims this engine can actually defend
+## The claims this engine can actually defend
 
 1. **One seed, six parts.** Every member is derived from the same codex digest. The
    Articles are equal by clause count, checked at runtime, not asserted in prose.
@@ -53,6 +68,8 @@ Full instructions, model selection, and failure modes: [`docs/OPENROUTER.md`](do
    in the isolation phase. A test enforces it.
 3. **Failures are visible.** An empty, errored, or synthetic response scores zero and is
    counted. It can never be mistaken for agreement.
+4. **Replay is faithful.** A recorded run replays byte-identically offline; only
+   the provenance line changes to say it was a replay. A test enforces this.
 
 ## What it does not claim
 
@@ -83,7 +100,8 @@ rendered from that same JSON. Reports are git-ignored by default.
 | Path | Purpose |
 |---|---|
 | `council_engine/` | the engine: codex, members, providers, scoring, runner, report, CLI |
-| `tests/` | 45 standard-library tests, no network |
+| `tests/` | 82 standard-library tests, no network |
+| `records/` | committed, replayable runs (key-scrubbed) |
 | `docs/` | `OPENROUTER.md` runbook, `METHOD.md` limitations |
 | `project.md` | stable project definition |
 | `plan.md` | living plan and decisions |

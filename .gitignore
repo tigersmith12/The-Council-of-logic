@@ -30,6 +30,10 @@ reports/*.json
 reports/*.md
 !reports/README.md
 
+# Recorded runs ARE meant to be committed (small, auditable, key-scrubbed).
+# Individual records enter git via `commit-record`, not by accident.
+
+
 # Logs and OS metadata
 *.log
 .DS_Store

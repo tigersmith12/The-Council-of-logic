@@ -54,11 +54,13 @@ Data flow is one direction: config → provider calls → untrusted text → par
 | `council_engine/cli.py` | `verify`, `codex`, `members`, `queries`, `run` |
 | `tests/` | 45 standard-library tests, no network |
 | `docs/` | Method notes and the OpenRouter runbook |
+| `council_engine/recording.py` | Record/replay of model calls, scrubbing, validation |
+| `records/` | Committed, replayable runs (see `records/README.md`) |
 | `reports/` | Run output, git-ignored except its README |
 
 ## 6. Data and compatibility
 
-- **Persistent data / formats:** `reports/*.json` with `"schema": "council-engine/run/1"`. Markdown is derived from it.
+- **Persistent data / formats:** `reports/*.json` (`council-engine/run/1`) and `records/*.json` (`council-engine/record/1`). Markdown is derived from the run payload. A record replays to a byte-identical run body.
 - **Compatibility requirements:** The run schema is versioned; changing field meanings requires a schema bump. Codex changes require a version bump, which changes the digest — old reports stay valid because they carry the digest they were produced under.
 - **Safe failure:** Malformed model output parses to zero scores rather than a pass. Missing key exits 2 with a message that contains no key material. No queries selected raises instead of producing an empty "success".
 

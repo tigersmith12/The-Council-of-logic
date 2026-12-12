@@ -34,6 +34,8 @@
 
 ### Next
 
+- [x] **Record and replay** — live runs can be captured and re-run offline,
+      byte-identically, with no key. See `records/README.md`.
 - [ ] **Judge-model separation** — Done when: ranking uses a different model than the
       one being scored, with a test proving it cannot self-score.
 - [ ] **Repeat-run stability check** — Done when: two runs at temperature 0 are diffed
@@ -57,6 +59,8 @@
 - 2026-12-12 — Verified OpenRouter is unreachable from this sandbox (TLS refused on all
   attempts); built an offline provider so the pipeline is testable anyway.
 - 2026-12-12 — Codex, six members, providers, scoring, runner, report, CLI.
+- 2026-12-12 — Record/replay: `record`, `replay`, `records`, `commit-record`. 82 tests
+  pass, including a test proving a replay reproduces the live run body exactly.
 - 2026-12-12 — 45 standard-library tests pass (isolation, determinism, secret scrubbing,
   failure handling, birth tampering).
 

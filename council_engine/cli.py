@@ -20,6 +20,17 @@ from .codex import BOUNDARY, CODEX_VERSION, seed_codex
 from .members import derive_members, members_table, verify_birth
 from .providers import KEY_ENV, ProviderError, build_provider, load_api_key
 from .queries import ALL_QUERIES
+from .recording import (
+    RECORDS_DIR,
+    RecordingProvider,
+    ReplayMiss,
+    ReplayProvider,
+    build_record,
+    commit_record,
+    load_record,
+    resolve_record,
+    summarise_record,
+)
 from .report import render_markdown
 from .runner import CouncilRunner, RunConfig
 
@@ -136,6 +147,186 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _run_and_write(runner, args: argparse.Namespace):
+    """Execute a runner and write both artefacts. Returns (run, exit_code)."""
+    run = runner.execute()
+    payload = run.as_dict()
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    json_path = out_dir / f"{args.name}.json"
+    md_path = out_dir / f"{args.name}.md"
+    json_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    md_path.write_text(render_markdown(payload), encoding="utf-8")
+    _print(f"wrote {json_path}")
+    _print(f"wrote {md_path}")
+    if run.failures:
+        _print(f"warning: {run.failures}/{run.calls} model calls failed; see the report")
+    return run, 0
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    """Live run that also saves every response to a replayable record."""
+    kinds = tuple(k.strip() for k in args.kinds.split(",") if k.strip())
+    models = tuple(m.strip() for m in (args.models or "").split(",") if m.strip())
+    if not models:
+        _print("error: --models is required (use a free model id to keep it at zero cost)")
+        return 2
+
+    api_key = load_api_key(args.key_file)
+    if not api_key:
+        _print(f"error: no API key found. Set {KEY_ENV} or put it in {args.key_file}.")
+        return 2
+
+    try:
+        live = build_provider("openrouter", api_key=api_key, base_url=args.base_url)
+    except ProviderError as error:
+        _print(f"error: {error}")
+        return 2
+
+    recorder = RecordingProvider(live)
+    base_url = getattr(live, "base_url", "") or ""
+    config = RunConfig(
+        provider="record",
+        models=models,
+        kinds=kinds,
+        max_queries_per_kind=args.limit,
+        max_tokens=args.max_tokens,
+        collective=not args.no_collective,
+    )
+    _print(f"provider: {base_url} (key loaded, value not shown)")
+    _print("recording: every response is captured for replay")
+
+    runner = CouncilRunner(
+        recorder, config, progress=_print,
+        source={"kind": "record", "base_url": base_url, "models": list(models)},
+    )
+    try:
+        run, code = _run_and_write(runner, args)
+    except ValueError as error:
+        _print(f"error: {error}")
+        return 2
+
+    record = build_record(
+        name=args.name,
+        entries=recorder.entries,
+        config=config,
+        provider=base_url,
+        base_url=base_url,
+        note=args.note,
+    )
+    path = record.save(Path(args.records_dir))
+    _print(f"wrote {path} ({len(recorder.entries)} unique requests, "
+           f"{recorder.duplicates} repeated)")
+    if recorder.duplicates > 1:
+        _print(f"note: {recorder.duplicates} repeated requests reused identical prompts; "
+               "each distinct request is stored once")
+    if run.failures:
+        _print("warning: the record contains failed calls; replay will reproduce them as failures")
+        _print("         (that is honest, but it will not make a failed run succeed)")
+    _print(f"next: python3 -m council_engine.cli replay {args.name}")
+    return code
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    """Re-run the identical protocol from a record. No network, no key."""
+    try:
+        path = resolve_record(args.record, Path(args.records_dir))
+        record = load_record(path)
+    except (FileNotFoundError, ValueError) as error:
+        _print(f"error: {error}")
+        return 2
+
+    from .codex import digest as current_digest
+
+    if record.codex_digest != current_digest():
+        _print("error: the record was made with a different codex "
+               f"({record.codex_digest[:12]} vs {current_digest()[:12]}).")
+        _print("       Re-record, or check out the codex version the record was made with.")
+        _print("       Replaying across a codex change would compare two different councils.")
+        return 2
+
+    _print(f"replay source: {path}")
+    _print(f"record: {summarise_record(record)}")
+
+    replay = ReplayProvider(record.entries, strict=not args.lenient)
+    config = record.to_run_config()
+    if args.name:
+        out_name = args.name
+    else:
+        out_name = f"{record.name}-replay"
+    runner = CouncilRunner(
+        replay, config, progress=_print,
+        source={
+            "kind": "replay",
+            "record": path.name,
+            "record_created": record.created,
+            "record_provider": record.provider,
+        },
+    )
+    try:
+        run, code = _run_and_write(runner, argparse.Namespace(**{**vars(args), "name": out_name}))
+    except ReplayMiss as error:
+        _print(f"error: {error}")
+        _print("       The record does not cover this configuration. Use --lenient to treat")
+        _print("       misses as failures instead of stopping.")
+        return 2
+    _print(f"replay hits: {replay.hits}, misses: {replay.misses}")
+    return code
+
+
+def cmd_records(args: argparse.Namespace) -> int:
+    directory = Path(args.records_dir)
+    if not directory.exists():
+        _print(f"no records yet ({directory}/ does not exist)")
+        return 0
+    paths = sorted(directory.glob("*.json"))
+    if not paths:
+        _print(f"no records in {directory}/")
+        return 0
+    for path in paths:
+        try:
+            record = load_record(path)
+        except (ValueError, json.JSONDecodeError) as error:
+            _print(f"{path.name}: INVALID — {error}")
+            continue
+        _print(summarise_record(record))
+    return 0
+
+
+def cmd_commit_record(args: argparse.Namespace) -> int:
+    """Stage and locally commit a record. Does not push and does not open a PR."""
+    try:
+        path = resolve_record(args.record, Path(args.records_dir))
+    except FileNotFoundError as error:
+        _print(f"error: {error}")
+        return 2
+    try:
+        record = load_record(path)
+    except (ValueError, json.JSONDecodeError) as error:
+        _print(f"error: record is invalid, refusing to commit — {error}")
+        return 2
+
+    message = args.message or (
+        f"[v{_current_version()}] test: add recorded council run {record.name}\n\n"
+        f"{len(record.entries)} recorded responses, {record.config.get('models')} "
+        f"via {record.provider}.\nCodex {record.codex_digest[:12]}. Replay with:\n"
+        f"  python3 -m council_engine.cli replay {record.name}"
+    )
+    ok, detail = commit_record(path, message=message, push=False)
+    _print(detail)
+    return 0 if ok else 1
+
+
+def _current_version() -> str:
+    try:
+        pkg = json.loads(Path("package.json").read_text(encoding="utf-8"))
+        parts = str(pkg.get("version", "0.1.0")).split(".")
+        return f"{parts[0]}.{int(parts[1]):02d}.{int(parts[2]):03d}"
+    except (OSError, ValueError, IndexError):
+        return "0.01.001"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="council_engine", description="Deterministic Council Engine")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -171,6 +362,39 @@ def build_parser() -> argparse.ArgumentParser:
         "Defaults to OpenRouter; also read from COUNCIL_BASE_URL.",
     )
     p_run.set_defaults(func=cmd_run)
+
+    p_rec = sub.add_parser("record", help="live run that saves responses for replay")
+    p_rec.add_argument("--models", required=True, help="comma-separated model ids")
+    p_rec.add_argument("--kinds", default="logical,political_nature")
+    p_rec.add_argument("--limit", type=int, default=0)
+    p_rec.add_argument("--max-tokens", type=int, default=600)
+    p_rec.add_argument("--no-collective", action="store_true")
+    p_rec.add_argument("--out", default=str(DEFAULT_OUT))
+    p_rec.add_argument("--name", default="live")
+    p_rec.add_argument("--key-file", default=str(DEFAULT_KEY_FILE))
+    p_rec.add_argument("--base-url", default="")
+    p_rec.add_argument("--records-dir", default=str(RECORDS_DIR))
+    p_rec.add_argument("--note", default="", help="short human note stored with the record")
+    p_rec.set_defaults(func=cmd_record)
+
+    p_rep = sub.add_parser("replay", help="re-run a recorded protocol with no network")
+    p_rep.add_argument("record", help="record name (see `records`) or path to a .json")
+    p_rep.add_argument("--out", default=str(DEFAULT_OUT))
+    p_rep.add_argument("--name", default="", help="output name; defaults to <record>-replay")
+    p_rep.add_argument("--records-dir", default=str(RECORDS_DIR))
+    p_rep.add_argument("--lenient", action="store_true",
+                       help="treat missing entries as failures instead of stopping")
+    p_rep.set_defaults(func=cmd_replay)
+
+    p_list = sub.add_parser("records", help="list recorded runs")
+    p_list.add_argument("--records-dir", default=str(RECORDS_DIR))
+    p_list.set_defaults(func=cmd_records)
+
+    p_commit = sub.add_parser("commit-record", help="stage and locally commit a record")
+    p_commit.add_argument("record", help="record name or path")
+    p_commit.add_argument("--message", default="")
+    p_commit.add_argument("--records-dir", default=str(RECORDS_DIR))
+    p_commit.set_defaults(func=cmd_commit_record)
     return parser
 
 

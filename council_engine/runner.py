@@ -69,11 +69,13 @@ class Run:
     collective: dict = field(default_factory=dict)
     calls: int = 0
     failures: int = 0
+    source: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
             "schema": "council-engine/run/1",
             "codex_digest": self.codex_digest,
+            "source": self.source,
             "config": {
                 "provider": self.config.provider,
                 "models": list(self.config.models),
@@ -100,12 +102,15 @@ class CouncilRunner:
         config: RunConfig,
         codex: Codex | None = None,
         progress: Progress = _noop,
+        source: Mapping | None = None,
     ):
         self.provider = provider
         self.config = config
         self.codex = codex or seed_codex()
         self.progress = progress
         self.run = Run(config=config, codex_digest=self.codex.digest)
+        if source:
+            self.run.source = dict(source)
         self._members: list[Member] = []
 
     # -- helpers ---------------------------------------------------------
