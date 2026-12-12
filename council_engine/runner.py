@@ -167,11 +167,14 @@ class CouncilRunner:
                 response = self._ask(member, query.text)
                 self.run.answers[query.id]["responses"][member.id] = {
                     "model": response.model,
+                    "served_model": response.served_model or response.model,
                     "text": scrub_secrets(response.text),
                     "ok": response.ok,
                     "error": scrub_secrets(response.error),
                     "failed": scoring.is_failure(response.ok, response.text),
                     "scores": scoring.parse_scores(response.text),
+                    "finish_reason": response.finish_reason,
+                    "had_reasoning": response.had_reasoning,
                 }
 
     def phase_self_introduction(self) -> None:

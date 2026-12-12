@@ -113,7 +113,46 @@ Then read `reports/probe.md`. Check, in this order:
 2. Whether the answers actually reason, or only restate the question.
 3. Whether any member produced a `SCORES:` block (needed for ranking to mean anything).
 
-## 4. Choosing models
+## 4. Pick a pinned model, not a router
+
+**Do not use `openrouter/free` or `openrouter/auto` for this experiment.**
+
+`openrouter/free` is a **router**: it picks a different free model per request. Your
+six members would each be answered by a different model, so any divergence you measure
+would come from the model, not the mandate. That destroys the controlled comparison the
+whole protocol depends on. `doctor` now warns and refuses unless you pass
+`--allow-router`.
+
+Use a pinned id ending in `:free`:
+
+```bash
+python3 -m council_engine.cli doctor --model "deepseek/deepseek-chat-v3:free"
+```
+
+The report shows a **"Which model actually answered"** section; if one requested id
+produced several served models, it says so.
+
+## 5. Budget: a full run exceeds the free daily limit
+
+Free tier is **50 requests/day** below 10 purchased credits (20/minute). A full run is:
+
+| Phase | Calls |
+|---|---|
+| Isolation (6 members x 10 queries) | 60 |
+| Self-introduction | 6 |
+| Peer introduction | 6 |
+| Independent judging (6 x 10) | 60 |
+| Collective (6 x 10) | 60 |
+| **Total** | **192** |
+
+That cannot fit in one day on the free tier. Options:
+
+- **split across days** — run one kind at a time, or `--limit 2`;
+- **buy 10 credits** — raises the cap to 1,000/day;
+- **use a smaller protocol** for the first pass: `--kinds logical --limit 2 --no-collective`
+  is 6x2 isolation + 6 self + 6 peers + 6x2 judging = 42 calls, which fits.
+
+## 6. Choosing models
 
 Model ids change. Rather than hard-code a list that goes stale, the CLI takes them:
 
@@ -131,7 +170,7 @@ deterministic, and it makes the confound visible instead of hidden.
 To see what is currently free, check `https://openrouter.ai/models?max_price=0` in a
 browser. Anything with a `:free` suffix is a free-tier variant.
 
-## 5. Full run
+## 7. Full run
 
 ```bash
 python3 -m council_engine.cli run \
@@ -148,7 +187,7 @@ backoff and counts what it loses.
 
 Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
 
-## 6. Reading the result honestly
+## 8. Reading the result honestly
 
 - A high score means "conforms to the six stated criteria, as judged by a model". It
   does not mean "true".
@@ -160,7 +199,7 @@ Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
   zero, which will look like a bad member. Check whether it was a bad answer or a bad
   format before drawing conclusions.
 
-## 7. If it fails
+## 9. If it fails
 
 | Symptom | Cause | Fix |
 |---|---|---|
@@ -171,7 +210,7 @@ Reduce load with `--limit 2`, `--no-collective`, or one kind at a time.
 | All answers empty | endpoint returns nothing | try another model before blaming the engine |
 | `reports/*.md` full of "failed" | outages mid-run | rerun with fewer queries |
 
-## 8. Using a different endpoint (LoreBary, Chutes, AI Studio, a local proxy)
+## 10. Using a different endpoint (LoreBary, Chutes, AI Studio, a local proxy)
 
 The client speaks the OpenAI chat-completions shape, so any compatible host works.
 Point it at the endpoint instead of OpenRouter's:

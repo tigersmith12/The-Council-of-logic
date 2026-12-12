@@ -1,6 +1,6 @@
 {
   "name": "the-council-of-logic",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "description": "Deterministic Council Engine: six algorithms derived as equal partitions of one seed codex.",

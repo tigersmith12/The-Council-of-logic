@@ -86,6 +86,7 @@ class RecordingProvider:
             self.duplicates += 1
         self.entries[key] = {
             "model": model,
+            "served_model": response.served_model or model,
             "max_tokens": int(max_tokens),
             "prompt_preview": _preview(user),
             "text": scrub_secrets(response.text),
@@ -94,6 +95,8 @@ class RecordingProvider:
             "latency_ms": int(response.latency_ms),
             "prompt_tokens": int(response.prompt_tokens),
             "completion_tokens": int(response.completion_tokens),
+            "finish_reason": response.finish_reason,
+            "had_reasoning": bool(response.had_reasoning),
         }
         return response
 
@@ -122,12 +125,15 @@ class ReplayProvider:
         self.hits += 1
         return ModelResponse(
             model=entry.get("model", model),
+            served_model=entry.get("served_model", ""),
             text=entry.get("text", ""),
             ok=bool(entry.get("ok", False)),
             error=entry.get("error", ""),
             latency_ms=int(entry.get("latency_ms", 0)),
             prompt_tokens=int(entry.get("prompt_tokens", 0)),
             completion_tokens=int(entry.get("completion_tokens", 0)),
+            finish_reason=entry.get("finish_reason", ""),
+            had_reasoning=bool(entry.get("had_reasoning", False)),
         )
 
 
@@ -290,9 +296,21 @@ def summarise_record(record: Record) -> str:
     ok = sum(1 for entry in record.entries.values() if entry.get("ok"))
     failed = len(record.entries) - ok
     models = ", ".join(record.config.get("models", [])) or "unknown"
+    served = {
+        entry.get("served_model") or entry.get("model")
+        for entry in record.entries.values()
+    } - {None, ""}
+    warning = ""
+    if len(record.config.get("models", [])) == 1 and len(served) > 1:
+        warning = (
+            f"\n  WARNING: requested one model but {len(served)} different models served "
+            "these requests.\n  That id is a router. The council's members were not "
+            "compared under equal conditions."
+        )
     return (
         f"{record.name}: {len(record.entries)} entries ({ok} ok, {failed} failed), "
-        f"models={models}, provider={record.provider}, codex={record.codex_digest[:12]}"
+        f"models={models}, provider={record.provider}, codex={record.codex_digest[:12]}, "
+        f"served_by={len(served)} model(s){warning}"
     )
 
 

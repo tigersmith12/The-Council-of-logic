@@ -48,6 +48,21 @@ def render_markdown(run: Mapping) -> str:
     lines.append(members_table(_member_objects(run.get("members", []))))
     lines.append("")
 
+    served = _served_models(run)
+    requested = config.get("models", [])
+    if served:
+        lines.append("## Which model actually answered")
+        lines.append("")
+        if len(served) > len(requested) and len(requested) == 1:
+            lines.append(f"> **Warning:** requested `{requested[0]}`, but {len(served)} different "
+                         "models answered. That id is a **router**, which selects a different "
+                         "model per request. The six members were therefore not compared "
+                         "under equal conditions.")
+            lines.append("")
+        for name, count in sorted(served.items(), key=lambda kv: (-kv[1], kv[0])):
+            lines.append(f"- `{name}` — {count} call(s)")
+        lines.append("")
+
     failures = summarise_failures(run.get("answers", {}))
     if failures["total"]:
         lines.append("## Why the failures happened")
@@ -78,7 +93,10 @@ def render_markdown(run: Mapping) -> str:
         for member_id, payload in entry.get("responses", {}).items():
             status = "failed" if payload.get("failed") else "ok"
             body = payload.get("text", "").strip() or "(no text)"
-            lines.append(f"**{member_id}** ({status}, `{payload.get('model')}`)")
+            served = payload.get("served_model") or payload.get("model")
+            asked = payload.get("model")
+            label = f"`{asked}`" if served == asked else f"asked `{asked}` -> `{served}`"
+            lines.append(f"**{member_id}** ({status}, {label})")
             lines.append("")
             if payload.get("failed") and payload.get("error"):
                 lines.append(f"> **Error:** `{payload['error'][:400]}`")
@@ -157,6 +175,17 @@ def render_markdown(run: Mapping) -> str:
                 lines.append(f"| {member_id} | " + " | ".join(cells) + f" | {summary['total_mean']:.2f} |")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _served_models(run: Mapping) -> dict:
+    """Count which model actually served each answer (differs from requested for routers)."""
+    counts: dict[str, int] = {}
+    for entry in run.get("answers", {}).values():
+        for payload in entry.get("responses", {}).values():
+            name = payload.get("served_model") or payload.get("model")
+            if name:
+                counts[name] = counts.get(name, 0) + 1
+    return counts
 
 
 def _quote(text: str) -> str:

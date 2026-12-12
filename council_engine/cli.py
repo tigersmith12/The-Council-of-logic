@@ -173,7 +173,9 @@ def _run_and_write(runner, args: argparse.Namespace):
         _print("")
         _print(f"warning: {run.failures}/{run.calls} model calls failed")
         if summary.get("total"):
-            _print(f"  isolation answers ({summary['total']} failed):")
+            _print(f"  isolation answers only ({summary['total']} of "
+                   f"{run.failures} total failed):")
+            _print("  other phases may have failed for other reasons; see the report")
         for group in summary.get("groups", [])[:3]:
             _print(f"  {group['count']}x {group['error'][:120]}")
             _print(f"     cause: {group['diagnosis']['cause']}")
@@ -335,6 +337,14 @@ def cmd_commit_record(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+ROUTER_IDS = {"openrouter/free", "openrouter/auto", "openrouter/auto-beta"}
+
+
+def _is_router(model: str) -> bool:
+    """Router ids pick a different model per request; unusable for a controlled study."""
+    return (model or "").strip().lower() in ROUTER_IDS
+
+
 def _current_version() -> str:
     try:
         pkg = json.loads(Path("package.json").read_text(encoding="utf-8"))
@@ -361,6 +371,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         _print("      Nothing was sent; this saves a failing request.")
         return 2
     _print(f"ok    key: shape valid ({len(api_key)} chars, prefix sk-or-v1-)")
+    if _is_router(args.model):
+        _print(f"WARN  model: {args.model!r} is a ROUTER, not a model.")
+        _print("      It selects a different free model per request, so the six council")
+        _print("      members would each be served by a different model. That silently")
+        _print("      destroys the controlled comparison the experiment depends on.")
+        _print("      Use one pinned id instead, e.g. 'deepseek/deepseek-chat-v3:free'.")
+        if not args.allow_router:
+            _print("      Refusing to continue. Pass --allow-router to override.")
+            return 2
 
     try:
         provider = build_provider("openrouter", api_key=api_key, base_url=args.base_url)
@@ -462,6 +481,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--model", default="", help="model id to probe (required)")
     p_doc.add_argument("--key-file", default=str(DEFAULT_KEY_FILE))
     p_doc.add_argument("--base-url", default="")
+    p_doc.add_argument("--allow-router", action="store_true",
+                       help="proceed even if --model is a router id")
     p_doc.set_defaults(func=cmd_doctor)
 
     p_list = sub.add_parser("records", help="list recorded runs")

@@ -50,16 +50,26 @@ class ModelResponse:
     latency_ms: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    # The model that actually served the request. Router ids such as
+    # "openrouter/free" pick a different model per request, so `model` (what we
+    # asked for) is not necessarily what answered. Without this field the council
+    # cannot tell whether its six members were served by six different models.
+    served_model: str = ""
+    finish_reason: str = ""
+    had_reasoning: bool = False
 
     def as_dict(self) -> dict:
         return {
             "model": self.model,
+            "served_model": self.served_model,
             "text": self.text,
             "ok": self.ok,
             "error": self.error,
             "latency_ms": self.latency_ms,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
+            "finish_reason": self.finish_reason,
+            "had_reasoning": self.had_reasoning,
         }
 
 
@@ -241,17 +251,40 @@ class OpenRouterProvider:
                 if not choices:
                     last_error = scrub_secrets(f"no choices in response: {str(body)[:300]}")
                 else:
-                    message = choices[0].get("message") or {}
+                    choice = choices[0]
+                    message = choice.get("message") or {}
                     text = message.get("content") or ""
+                    # Some reasoning models put their output in a separate field and
+                    # leave content empty. That is not a failure of the request; it is
+                    # a truncation, and it needs a different fix.
+                    reasoning = message.get("reasoning") or message.get("reasoning_content") or ""
+                    finish = str(choice.get("finish_reason") or "")
                     usage = body.get("usage") or {}
+                    served = str(body.get("model") or "") or model
+                    error = ""
+                    if not text.strip():
+                        if finish == "length":
+                            error = ("empty completion: finish_reason=length — the token "
+                                     "budget was consumed before any content was produced")
+                        elif finish == "content_filter":
+                            error = ("empty completion: finish_reason=content_filter — the "
+                                     "provider blocked the response")
+                        elif reasoning:
+                            error = ("empty completion: the model produced reasoning but no "
+                                     "content (raise max_tokens)")
+                        else:
+                            error = f"empty completion (finish_reason={finish or 'none'})"
                     return ModelResponse(
                         model=model,
+                        served_model=served,
                         text=scrub_secrets(text).strip(),
                         ok=bool(text.strip()),
-                        error="" if text.strip() else "empty completion",
+                        error=error,
                         latency_ms=latency,
                         prompt_tokens=int(usage.get("prompt_tokens") or 0),
                         completion_tokens=int(usage.get("completion_tokens") or 0),
+                        finish_reason=finish,
+                        had_reasoning=bool(reasoning),
                     )
             except urllib.error.HTTPError as error:
                 detail = ""
