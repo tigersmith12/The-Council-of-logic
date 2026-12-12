@@ -248,3 +248,47 @@ class FreeModelDiagnosisTests(unittest.TestCase):
     def test_generic_404_still_classified(self):
         from council_engine.diagnose import classify
         self.assertEqual(classify("HTTP 404: model not found").category, "request")
+
+
+class ReasoningModelProbeTests(unittest.TestCase):
+    """A reasoning model must not be misreported as dead.
+
+    Reasoning models spend tokens on hidden reasoning before emitting content. A
+    16-token probe returns empty content with finish_reason=length, which looks
+    exactly like a broken model. The probe budget must allow for reasoning.
+    """
+
+    def test_probe_budget_allows_reasoning(self):
+        from council_engine import cli
+        self.assertGreaterEqual(cli._PROBE_TOKENS, 256)
+
+    def test_probe_reports_reasoning_truncation_distinctly(self):
+        import io, contextlib
+        from unittest import mock
+        from council_engine import cli
+        from council_engine.providers import ModelResponse
+
+        class ReasoningOnly:
+            base_url = "https://x"
+            def complete(self, model, system, user, *, max_tokens=700):
+                return ModelResponse(model=model, text="", ok=False,
+                    error="empty completion: the model produced reasoning but no content",
+                    finish_reason="length", had_reasoning=True)
+
+        provider = ReasoningOnly()
+        args = type("A", (), {"models": "reasoner:free", "kinds": "logical", "limit": 1,
+                             "max_tokens": 600, "no_collective": True, "out": "/tmp/r",
+                             "name": "x", "key_file": "/nonexistent", "base_url": "",
+                             "note": "", "skip_preflight": False, "allow_router": False,
+                             "records_dir": "/tmp/records"})()
+        buf = io.StringIO()
+        with mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "sk-or-v1-" + "a" * 64}), \
+             mock.patch.object(cli, "build_provider", return_value=provider), \
+             contextlib.redirect_stdout(buf):
+            code = cli.cmd_record(args)
+        out = buf.getvalue()
+        self.assertEqual(code, 2)
+        self.assertIn("reasoned but produced no answer", out)
+        self.assertIn("max-tokens", out)
+        # Must not be described as unreachable or as a bad key.
+        self.assertNotIn("network", out.lower())

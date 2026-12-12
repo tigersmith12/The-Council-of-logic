@@ -350,6 +350,10 @@ def cmd_commit_record(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+# Reasoning models spend tokens on hidden reasoning before emitting any content.
+# A 16-token probe makes them look dead: content is empty, finish_reason=length.
+_PROBE_TOKENS = 300
+
 ROUTER_IDS = {"openrouter/free", "openrouter/auto", "openrouter/auto-beta"}
 
 
@@ -381,12 +385,18 @@ def _preflight(provider, models, *, force: bool) -> tuple[bool, list[dict]]:
             model,
             "You are a connectivity probe. Reply with the single word: ready.",
             "Reply with the single word: ready.",
-            max_tokens=16,
+            max_tokens=_PROBE_TOKENS,
         )
         results.append({"model": model, "response": response})
         status = "ok" if response.ok else "FAIL"
+        note = ""
+        if response.finish_reason == "length" and response.had_reasoning:
+            note = ("  [model reasoned but produced no answer within the probe budget; "
+                    "it is reachable, but needs a higher --max-tokens for the real run]")
         _print(f"      preflight {status}  {model}"
-               + ("" if response.ok else f"  ({response.error[:90]})"))
+               + ("" if response.ok else f"  ({response.error[:90]})") + note)
+        if response.served_model:
+            _print(f"        served by: {response.served_model}")
     failed = [r for r in results if not r["response"].ok]
     if failed and not force:
         first = failed[0]["response"]
@@ -443,7 +453,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         args.model,
         "You are a connectivity probe. Reply with the single word: ready.",
         "Reply with the single word: ready.",
-        max_tokens=16,
+        max_tokens=_PROBE_TOKENS,
     )
     if response.ok:
         _print(f"ok    model: replied {response.text[:60]!r} in {response.latency_ms} ms")
