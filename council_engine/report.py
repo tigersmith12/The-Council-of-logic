@@ -131,6 +131,18 @@ def render_markdown(run: Mapping) -> str:
         "its own answer. Ties are broken by member id."
     )
     lines.append("")
+    if config.get("ranking_method") == 1:
+        lines.append("> This replay uses historical collective-session prompts, which may have "
+                     "contained cumulative or incomplete scores. Tables below use the corrected method.")
+        lines.append("")
+    for query_id, entry in rankings.get("per_query", {}).items():
+        for judge_id, judge in entry.get("judges", {}).items():
+            complete, expected = judge.get("complete_scores", 0), judge.get("expected_scores", 0)
+            if complete < expected:
+                lines.append(f"> **Incomplete ranking:** {query_id} / {judge_id} has "
+                             f"{complete}/{expected} complete peer score blocks. "
+                             "Missing and partial blocks are excluded.")
+    lines.append("")
     for member_id, ranking in rankings.get("independent", {}).items():
         lines.append(f"### Judge {member_id}")
         lines.append("")

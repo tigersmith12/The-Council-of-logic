@@ -39,6 +39,8 @@ class RunConfig:
     max_tokens: int = 600
     # Legacy records had an implicit 500-token ranking cap.
     ranking_max_tokens: int = 500
+    # Old records used a cumulative per-query ranking in collective prompts.
+    legacy_collective_prompt: bool = False
     seed: int = 0
     collective: bool = True
 
@@ -85,6 +87,7 @@ class Run:
                 "max_queries_per_kind": self.config.max_queries_per_kind,
                 "max_tokens": self.config.max_tokens,
                 "ranking_max_tokens": self.config.ranking_max_tokens,
+                "ranking_method": 1 if self.config.legacy_collective_prompt else 2,
                 "collective": self.config.collective,
             },
             "calls": self.calls,
@@ -115,6 +118,7 @@ class CouncilRunner:
         if source:
             self.run.source = dict(source)
         self._members: list[Member] = []
+        self._legacy_collective_rankings: dict[str, dict] = {}
 
     # -- helpers ---------------------------------------------------------
     def _model_for(self, position: int) -> str:
@@ -236,71 +240,92 @@ class CouncilRunner:
             if not stripped.upper().startswith("MEMBER "):
                 continue
             head, _, tail = stripped.partition(":")
-            member_id = head.split()[1].strip()
+            parts = head.split()
+            if len(parts) != 2 or not tail:
+                continue
+            member_id = parts[1].strip()
             scores = scoring.parse_scores("SCORES: " + tail)
             if member_id and scores:
                 parsed[member_id] = scores
         return parsed
 
     def phase_ranking(self, queries: Sequence[Query]) -> None:
-        """Each member judges the others independently; then aggregate."""
-        per_query_independent: dict[str, dict] = {}
+        """Rank each judge's own complete observations, then pool separately."""
+        per_query: dict[str, dict] = {}
         pooled: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
+        by_judge: dict[str, dict[str, list[dict[str, int]]]] = {
+            m.id: {other.id: [] for other in self._members if other.id != m.id}
+            for m in self._members
+        }
+        # Used ONLY to reproduce old collective-session request hashes. Historical
+        # prompts used cumulative scores, including partial/failed observations.
+        legacy_pooled: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
+        required = set(rubric_ids())
 
         for query in queries:
             entry = self.run.answers.get(query.id)
             if not entry:
                 continue
             self.progress(f"independent ranking: {query.id}")
-            judge_scores: dict[str, dict] = {}
+            judges: dict[str, dict] = {}
+            query_pooled: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
             for judge in self._members:
                 response = self._ask(
-                    judge,
-                    self._judge_prompt(query, entry["responses"], judge.id),
+                    judge, self._judge_prompt(query, entry["responses"], judge.id),
                     max_tokens=self.config.ranking_max_tokens,
                 )
-                parsed = self._parse_judge_block(response.text)
-                parsed = {k: v for k, v in parsed.items() if k != judge.id and k in entry["responses"]}
-                judge_scores[judge.id] = {
+                raw = self._parse_judge_block(response.text)
+                raw = {k: v for k, v in raw.items() if k != judge.id and k in entry["responses"]}
+                for member_id, scores in raw.items():
+                    legacy_pooled[member_id].append(scores)
+                eligible = {
+                    member_id for member_id, answer in entry["responses"].items()
+                    if member_id != judge.id and not answer.get("failed", True)
+                }
+                valid = {
+                    member_id: scores for member_id, scores in raw.items()
+                    if member_id in eligible and required <= scores.keys()
+                    and not scoring.is_failure(response.ok, response.text)
+                }
+                judges[judge.id] = {
                     "ok": response.ok,
                     "failed": not response.ok,
                     "error": scrub_secrets(response.error),
                     "model": response.model,
-                    "scores": parsed,
+                    "text": scrub_secrets(response.text),
+                    "scores": raw,
+                    "complete_scores": len(valid),
+                    "expected_scores": len(eligible),
                     "position": scoring.parse_position(response.text),
                 }
-                for member_id, scores in parsed.items():
+                for member_id, scores in valid.items():
                     pooled[member_id].append(scores)
+                    query_pooled[member_id].append(scores)
+                    by_judge[judge.id][member_id].append(scores)
 
-            per_query_independent[query.id] = {
-                "judges": judge_scores,
-                "collective": scoring.build_ranking(
-                    {
-                        member_id: _mean_scores(pooled[member_id])
-                        for member_id in pooled
-                        if pooled[member_id]
-                    }
-                ),
+            per_query[query.id] = {
+                "judges": judges,
+                "collective": scoring.build_ranking({
+                    member_id: _mean_scores(scores)
+                    for member_id, scores in query_pooled.items() if scores
+                }),
             }
-
-        # Independent ranking: one ranking per member, pooled across all queries.
-        independent = {}
-        for member in self._members:
-            # Member scores others while judging; its own score comes from peers.
-            independent[member.id] = scoring.build_ranking(
-                {
-                    other: _mean_scores(pooled[other])
-                    for other in pooled
-                    if other != member.id and pooled[other]
-                }
-            )
+            self._legacy_collective_rankings[query.id] = scoring.build_ranking({
+                member_id: _mean_scores(scores)
+                for member_id, scores in legacy_pooled.items() if scores
+            })
 
         self.run.rankings = {
-            "per_query": per_query_independent,
-            "independent": independent,
-            "collective": scoring.build_ranking(
-                {member_id: _mean_scores(scores) for member_id, scores in pooled.items() if scores}
-            ),
+            "per_query": per_query,
+            "independent": {
+                judge_id: scoring.build_ranking({
+                    target: _mean_scores(scores) for target, scores in targets.items() if scores
+                })
+                for judge_id, targets in by_judge.items()
+            },
+            "collective": scoring.build_ranking({
+                member_id: _mean_scores(scores) for member_id, scores in pooled.items() if scores
+            }),
             "pooled_raw": {member_id: list(scores) for member_id, scores in pooled.items()},
         }
 
@@ -317,7 +342,10 @@ class CouncilRunner:
                 f"--- {member_id} ---\n{payload['text']}"
                 for member_id, payload in entry["responses"].items()
             )
-            aggregate = self.run.rankings.get("per_query", {}).get(query.id, {}).get("collective", {})
+            if self.config.legacy_collective_prompt:
+                aggregate = self._legacy_collective_rankings.get(query.id, {})
+            else:
+                aggregate = self.run.rankings.get("per_query", {}).get(query.id, {}).get("collective", {})
             ranking_text = ", ".join(
                 f"{row['member']}={row['score']}" for row in aggregate.get("ranking", [])
             ) or "unranked"

@@ -348,3 +348,17 @@ class CLITokenBudgetTests(unittest.TestCase):
                       if e["prompt_preview"].startswith("You are scoring")]
             self.assertEqual(len(judges), 6)
             self.assertEqual({e["max_tokens"] for e in judges}, {2000})
+
+
+class LegacyCollectiveReplayTests(unittest.TestCase):
+    def test_legacy_collective_prompt_replays_after_ranking_fix(self):
+        legacy = config(max_queries_per_kind=2, legacy_collective_prompt=True)
+        recorder = RecordingProvider(FakeLiveProvider())
+        CouncilRunner(recorder, legacy).execute()
+        record = build_record(name="legacy", entries=recorder.entries, config=legacy, provider="p")
+        record.config.pop("ranking_method")  # real pre-upgrade recordings lack this field
+        replay = ReplayProvider(record.entries)
+        run = CouncilRunner(replay, record.to_run_config()).execute()
+        self.assertEqual(replay.misses, 0)
+        self.assertTrue(run.config.legacy_collective_prompt)
+        self.assertIn("historical collective-session prompts", render_markdown(run.as_dict()))

@@ -42,10 +42,10 @@ an edit that quietly makes one dimension heavier breaks the build.
 
 | Phase | What it isolates |
 |---|---|
-| Isolation | Baseline. All six get identical input. Any divergence is the mandate, nothing else. |
+| Isolation | Baseline. All six get identical user input. Prompts differ by mandate; model and endpoint variation can also affect outputs. |
 | Self-introduction | Does a member know its own mandate and its own likely error? |
 | Peer introduction | Does it know where its authority ends and another's begins? |
-| Independent ranking | Scores from members that never see their own answer scored. |
+| Independent ranking | Each judge ranks peers using only that judge’s complete rubric scores; its own answer is excluded. |
 | Collective | One body, with the disagreement preserved rather than averaged away. |
 
 ## Known limitations
@@ -61,3 +61,20 @@ an edit that quietly makes one dimension heavier breaks the build.
 5. **The rubric scores conformance, not truth.** A fluent wrong answer can score well
    on symmetry and revisability while being factually wrong; grounding is one of six
    dimensions, not a gate.
+
+
+## Ranking coverage and historical replays
+
+A nonempty model response is not necessarily a usable ranking. The report flags
+judges missing complete six-dimension peer scores. Partial score blocks and scores
+of failed answers are excluded, not converted into zeros. Independent tables use
+each judge's own complete scores, averaged across available queries. Collective
+tables pool the complete scores; per-query tables use only that query. Coverage can
+still be uneven, so a partial table is not a complete comparison. Review raw judge
+text in the run JSON under `rankings.per_query.<query>.judges.<judge>.text`.
+
+Recordings made before ranking method 2 used incorrect pooled independent rankings
+and cumulative per-query collective rankings. Replay recomputes the reported
+rankings using method 2, but retains the historical collective-session prompt when
+needed to match the recorded requests. Those old collective model responses were
+therefore based on the historical prompt, not the corrected ranking.

@@ -162,3 +162,94 @@ class QuerySetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DistinctJudgeProvider:
+    """Each judge has different preferences, so accidental pooling is visible."""
+
+    def __init__(self, partial=False, fail_answer=False):
+        self.members = {m.system_prompt: m.id for m in derive_members()}
+        self.partial = partial
+        self.fail_answer = fail_answer
+
+    def complete(self, model, system, user, *, max_tokens=700):
+        judge = self.members[system]
+        if self.fail_answer and user == LOGICAL[0].text and judge == "member-2":
+            return ModelResponse(model=model, text="", ok=False, error="failed answer")
+        if not user.startswith("You are scoring"):
+            return ModelResponse(model=model, text="answer", ok=True)
+        rows = []
+        for i in range(1, 7):
+            target = f"member-{i}"
+            if target == judge:
+                continue
+            if self.partial and judge == "member-1" and target == "member-2":
+                rows.append(f"MEMBER {target}: validity=5")
+                continue
+            value = 5 if (judge == "member-1" and target == "member-3") else 1
+            scores = " ".join(f"{key}={value}" for key in rubric_ids())
+            rows.append(f"MEMBER {target}: {scores}")
+        return ModelResponse(model=model, text="\n".join(rows), ok=True)
+
+
+class RankingCorrectnessTests(unittest.TestCase):
+    def test_independent_rankings_belong_to_each_judge(self):
+        run = make_runner(DistinctJudgeProvider(), collective=False).execute()
+        judge1 = run.rankings["independent"]["member-1"]["totals"]
+        judge2 = run.rankings["independent"]["member-2"]["totals"]
+        self.assertEqual(judge1["member-3"], 30)
+        self.assertEqual(judge2["member-3"], 6)
+        self.assertNotIn("member-1", judge1)
+        self.assertNotIn("member-2", judge2)
+
+    def test_incomplete_score_blocks_are_not_ranked_or_pooled(self):
+        run = make_runner(DistinctJudgeProvider(partial=True), collective=False).execute()
+        judge = run.rankings["per_query"]["L1"]["judges"]["member-1"]
+        self.assertEqual((judge["complete_scores"], judge["expected_scores"]), (4, 5))
+        self.assertNotIn("member-2", run.rankings["independent"]["member-1"]["totals"])
+        self.assertEqual(len(run.rankings["pooled_raw"]["member-2"]), 4)
+        self.assertIn("Incomplete ranking", render_markdown(run.as_dict()))
+
+    def test_failed_answer_cannot_be_scored(self):
+        run = make_runner(DistinctJudgeProvider(fail_answer=True), collective=False).execute()
+        self.assertEqual(run.rankings["pooled_raw"]["member-2"], [])
+        self.assertNotIn("member-2", run.rankings["collective"]["totals"])
+        self.assertNotIn("member-2", run.rankings["independent"]["member-1"]["totals"])
+
+    def test_per_query_collective_does_not_include_prior_query(self):
+        class ByQuery(DistinctJudgeProvider):
+            def complete(self, model, system, user, *, max_tokens=700):
+                response = super().complete(model, system, user, max_tokens=max_tokens)
+                if user.startswith("You are scoring"):
+                    value = 1 if LOGICAL[0].text in user else 5
+                    import re
+                    from dataclasses import replace
+                    response = replace(response, text=re.sub(r"=\d", f"={value}", response.text))
+                return response
+        run = make_runner(ByQuery(), max_queries_per_kind=2, collective=False).execute()
+        per = run.rankings["per_query"]
+        self.assertEqual(set(per["L1"]["collective"]["totals"].values()), {6})
+        self.assertEqual(set(per["L2"]["collective"]["totals"].values()), {30})
+
+
+class LegacyPromptTests(unittest.TestCase):
+    def test_legacy_collective_prompt_uses_historical_cumulative_ranking(self):
+        class Capture(DistinctJudgeProvider):
+            def __init__(self):
+                super().__init__()
+                self.collective_prompts = []
+            def complete(self, model, system, user, *, max_tokens=700):
+                from dataclasses import replace
+                import re
+                response = super().complete(model, system, user, max_tokens=max_tokens)
+                if user.startswith("You are scoring"):
+                    value = 1 if LOGICAL[0].text in user else 5
+                    response = replace(response, text=re.sub(r"=\d", f"={value}", response.text))
+                if user.startswith("COLLECTIVE SESSION"):
+                    self.collective_prompts.append(user)
+                return response
+        provider = Capture()
+        run = make_runner(provider, max_queries_per_kind=2, legacy_collective_prompt=True).execute()
+        self.assertEqual(set(run.rankings["per_query"]["L2"]["collective"]["totals"].values()), {30})
+        self.assertIn("member-1=18", provider.collective_prompts[6])
+        self.assertNotIn("member-1=30", provider.collective_prompts[6])

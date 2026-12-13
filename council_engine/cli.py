@@ -181,6 +181,12 @@ def _run_and_write(runner, args: argparse.Namespace):
         if summary.get("total"):
             _print(f"  => {advice(summary)}")
         _print(f"     full detail: {md_path}")
+    for query_id, entry in run.rankings.get("per_query", {}).items():
+        for judge_id, judge in entry.get("judges", {}).items():
+            complete, expected = judge.get("complete_scores", 0), judge.get("expected_scores", 0)
+            if complete < expected:
+                _print(f"warning: {query_id} {judge_id}: {complete}/{expected} complete peer scores; "
+                       "missing or partial scores excluded")
     return run, 0
 
 
