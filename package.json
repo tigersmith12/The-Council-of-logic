@@ -1,0 +1,19 @@
+{
+  "name": "the-council-of-logic",
+  "version": "0.1.11",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic Council Engine: six algorithms derived as equal partitions of one seed codex.",
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "scripts": {
+    "test:python": "python3 -m unittest discover -s tests -t . -p 'test_*.py' -v",
+    "test": "npm run test:python",
+    "test:all": "npm test",
+    "check:naming": "node scripts/check-naming.mjs",
+    "branch:suggest": "node scripts/check-naming.mjs --suggest",
+    "version:set": "node scripts/check-naming.mjs --set-version",
+    "version:next": "node scripts/check-naming.mjs --next-version"
+  }
+}
