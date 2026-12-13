@@ -135,6 +135,10 @@ def render_markdown(run: Mapping) -> str:
         lines.append("> This replay uses historical collective-session prompts, which may have "
                      "contained cumulative or incomplete scores. Tables below use the corrected method.")
         lines.append("")
+    elif config.get("ranking_method") == 2:
+        lines.append("> This replay uses historical collective-session prompts generated "
+                     "with the previous judge-ID parser. Tables use the updated parser.")
+        lines.append("")
     for query_id, entry in rankings.get("per_query", {}).items():
         for judge_id, judge in entry.get("judges", {}).items():
             complete, expected = judge.get("complete_scores", 0), judge.get("expected_scores", 0)

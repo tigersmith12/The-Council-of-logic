@@ -73,6 +73,12 @@ tables pool the complete scores; per-query tables use only that query. Coverage 
 still be uneven, so a partial table is not a complete comparison. Review raw judge
 text in the run JSON under `rankings.per_query.<query>.judges.<judge>.text`.
 
+Judge responses may identify a peer as `MEMBER 2` or `MEMBER member-2`; both
+are normalized to the same member ID when computing rankings. Unrecognized IDs
+and incomplete blocks remain excluded. Before method 3, numeric-only IDs were not
+recognized. Replays recompute tables with the improved parser, while preserving
+historical collective prompts for request matching.
+
 Recordings made before ranking method 2 used incorrect pooled independent rankings
 and cumulative per-query collective rankings. Replay recomputes the reported
 rankings using method 2, but retains the historical collective-session prompt when

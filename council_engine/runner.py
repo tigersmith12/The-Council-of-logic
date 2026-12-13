@@ -41,6 +41,8 @@ class RunConfig:
     ranking_max_tokens: int = 500
     # Old records used a cumulative per-query ranking in collective prompts.
     legacy_collective_prompt: bool = False
+    # Method 2 used corrected rankings but an older judge-ID parser.
+    legacy_parser_collective_prompt: bool = False
     seed: int = 0
     collective: bool = True
 
@@ -87,7 +89,8 @@ class Run:
                 "max_queries_per_kind": self.config.max_queries_per_kind,
                 "max_tokens": self.config.max_tokens,
                 "ranking_max_tokens": self.config.ranking_max_tokens,
-                "ranking_method": 1 if self.config.legacy_collective_prompt else 2,
+                "ranking_method": (1 if self.config.legacy_collective_prompt else
+                                   2 if self.config.legacy_parser_collective_prompt else 3),
                 "collective": self.config.collective,
             },
             "calls": self.calls,
@@ -119,6 +122,7 @@ class CouncilRunner:
             self.run.source = dict(source)
         self._members: list[Member] = []
         self._legacy_collective_rankings: dict[str, dict] = {}
+        self._previous_parser_collective_rankings: dict[str, dict] = {}
 
     # -- helpers ---------------------------------------------------------
     def _model_for(self, position: int) -> str:
@@ -233,7 +237,8 @@ class CouncilRunner:
         )
 
     @staticmethod
-    def _parse_judge_block(text: str) -> dict[str, dict[str, int]]:
+    def _parse_judge_block_legacy(text: str) -> dict[str, dict[str, int]]:
+        """The original ID parser, retained only for historical prompt replay."""
         parsed: dict[str, dict[str, int]] = {}
         for line in (text or "").splitlines():
             stripped = line.strip()
@@ -248,6 +253,15 @@ class CouncilRunner:
             if member_id and scores:
                 parsed[member_id] = scores
         return parsed
+
+    @staticmethod
+    def _parse_judge_block(text: str) -> dict[str, dict[str, int]]:
+        """Accept `MEMBER 2` as well as `MEMBER member-2`."""
+        return {
+            canonical: scores
+            for member_id, scores in CouncilRunner._parse_judge_block_legacy(text).items()
+            if (canonical := scoring.canonical_member_id(member_id))
+        }
 
     def phase_ranking(self, queries: Sequence[Query]) -> None:
         """Rank each judge's own complete observations, then pool separately."""
@@ -269,19 +283,26 @@ class CouncilRunner:
             self.progress(f"independent ranking: {query.id}")
             judges: dict[str, dict] = {}
             query_pooled: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
+            previous_pooled: dict[str, list[dict[str, int]]] = {m.id: [] for m in self._members}
             for judge in self._members:
                 response = self._ask(
                     judge, self._judge_prompt(query, entry["responses"], judge.id),
                     max_tokens=self.config.ranking_max_tokens,
                 )
+                old_raw = self._parse_judge_block_legacy(response.text)
+                old_raw = {k: v for k, v in old_raw.items() if k != judge.id and k in entry["responses"]}
+                for member_id, scores in old_raw.items():
+                    legacy_pooled[member_id].append(scores)
                 raw = self._parse_judge_block(response.text)
                 raw = {k: v for k, v in raw.items() if k != judge.id and k in entry["responses"]}
-                for member_id, scores in raw.items():
-                    legacy_pooled[member_id].append(scores)
                 eligible = {
                     member_id for member_id, answer in entry["responses"].items()
                     if member_id != judge.id and not answer.get("failed", True)
                 }
+                for member_id, scores in old_raw.items():
+                    if (member_id in eligible and required <= scores.keys()
+                            and not scoring.is_failure(response.ok, response.text)):
+                        previous_pooled[member_id].append(scores)
                 valid = {
                     member_id: scores for member_id, scores in raw.items()
                     if member_id in eligible and required <= scores.keys()
@@ -296,7 +317,8 @@ class CouncilRunner:
                     "scores": raw,
                     "complete_scores": len(valid),
                     "expected_scores": len(eligible),
-                    "position": scoring.parse_position(response.text),
+                    "position": (scoring.canonical_member_id(scoring.parse_position(response.text))
+                                 or scoring.parse_position(response.text)),
                 }
                 for member_id, scores in valid.items():
                     pooled[member_id].append(scores)
@@ -310,6 +332,10 @@ class CouncilRunner:
                     for member_id, scores in query_pooled.items() if scores
                 }),
             }
+            self._previous_parser_collective_rankings[query.id] = scoring.build_ranking({
+                member_id: _mean_scores(scores)
+                for member_id, scores in previous_pooled.items() if scores
+            })
             self._legacy_collective_rankings[query.id] = scoring.build_ranking({
                 member_id: _mean_scores(scores)
                 for member_id, scores in legacy_pooled.items() if scores
@@ -344,6 +370,8 @@ class CouncilRunner:
             )
             if self.config.legacy_collective_prompt:
                 aggregate = self._legacy_collective_rankings.get(query.id, {})
+            elif self.config.legacy_parser_collective_prompt:
+                aggregate = self._previous_parser_collective_rankings.get(query.id, {})
             else:
                 aggregate = self.run.rankings.get("per_query", {}).get(query.id, {}).get("collective", {})
             ranking_text = ", ".join(

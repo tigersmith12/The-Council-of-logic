@@ -36,6 +36,14 @@ def parse_position(text: str) -> str:
     return match.group(1).strip()[:120] if match else ""
 
 
+def canonical_member_id(value: str) -> str:
+    """Normalize an unambiguous numeric member reference, or return empty."""
+    match = re.fullmatch(r"(?:member[-_ ]?)?([0-9]+)", (value or "").strip(), re.IGNORECASE)
+    if not match or int(match.group(1)) < 1:
+        return ""
+    return f"member-{int(match.group(1))}"
+
+
 def is_failure(response_ok: bool, text: str) -> bool:
     if not response_ok:
         return True

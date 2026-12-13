@@ -253,3 +253,40 @@ class LegacyPromptTests(unittest.TestCase):
         self.assertEqual(set(run.rankings["per_query"]["L2"]["collective"]["totals"].values()), {30})
         self.assertIn("member-1=18", provider.collective_prompts[6])
         self.assertNotIn("member-1=30", provider.collective_prompts[6])
+
+
+class NumericJudgeIdTests(unittest.TestCase):
+    SAMPLE = """MEMBER 2: validity=5 grounding=5 alternatives=4 symmetry=5 purpose=5 revisability=5
+MEMBER 3: validity=1 grounding=2 alternatives=2 symmetry=1 purpose=2 revisability=2
+MEMBER 4: validity=5 grounding=5 alternatives=4 symmetry=5 purpose=5 revisability=5
+MEMBER 5: validity=1 grounding=2 alternatives=2 symmetry=1 purpose=2 revisability=2
+MEMBER 6: validity=5 grounding=5 alternatives=5 symmetry=5 purpose=5 revisability=5
+POSITION: 6"""
+
+    def test_actual_numeric_response_parses_all_five(self):
+        parsed = CouncilRunner._parse_judge_block(self.SAMPLE)
+        self.assertEqual(set(parsed), {f"member-{i}" for i in range(2, 7)})
+        self.assertTrue(all(set(scores) == set(rubric_ids()) for scores in parsed.values()))
+        self.assertEqual(parsed["member-6"]["validity"], 5)
+
+    def test_unambiguous_id_normalization(self):
+        from council_engine.scoring import canonical_member_id
+        self.assertEqual(canonical_member_id("2"), "member-2")
+        self.assertEqual(canonical_member_id("MEMBER-2"), "member-2")
+        self.assertEqual(canonical_member_id("member_02"), "member-2")
+        self.assertEqual(canonical_member_id("member-0"), "")
+        self.assertEqual(canonical_member_id("2 or 3"), "")
+
+    def test_numeric_ids_rank_correct_peers_and_normalize_position(self):
+        sample = self.SAMPLE
+        class Numeric(DistinctJudgeProvider):
+            def complete(self, model, system, user, *, max_tokens=700):
+                if user.startswith("You are scoring"):
+                    return ModelResponse(model=model, text=sample, ok=True)
+                return super().complete(model, system, user, max_tokens=max_tokens)
+        run = make_runner(Numeric(), collective=False).execute()
+        judge = run.rankings["per_query"]["L1"]["judges"]["member-1"]
+        self.assertEqual((judge["complete_scores"], judge["expected_scores"]), (5, 5))
+        self.assertEqual(judge["position"], "member-6")
+        self.assertEqual(set(run.rankings["independent"]["member-1"]["totals"]),
+                         {f"member-{i}" for i in range(2, 7)})

@@ -188,6 +188,7 @@ class Record:
             max_tokens=int(config.get("max_tokens", 600)),
             ranking_max_tokens=int(config.get("ranking_max_tokens", 500)),
             legacy_collective_prompt=int(config.get("ranking_method", 1)) == 1,
+            legacy_parser_collective_prompt=int(config.get("ranking_method", 1)) == 2,
             collective=bool(config.get("collective", True)),
         )
 
@@ -213,7 +214,8 @@ def build_record(
             "max_queries_per_kind": config.max_queries_per_kind,
             "max_tokens": config.max_tokens,
             "ranking_max_tokens": config.ranking_max_tokens,
-            "ranking_method": 1 if config.legacy_collective_prompt else 2,
+            "ranking_method": (1 if config.legacy_collective_prompt else
+                               2 if config.legacy_parser_collective_prompt else 3),
             "collective": config.collective,
         },
         entries=dict(entries),
@@ -272,7 +274,7 @@ def validate_record(data: Mapping) -> list[str]:
         problems.append("codex_digest must be a 64-character lowercase hex digest")
 
     method = data.get("config", {}).get("ranking_method", 1)
-    if method not in (1, 2):
+    if method not in (1, 2, 3):
         problems.append(f"unsupported ranking_method {method!r}")
 
     entries = data.get("entries")

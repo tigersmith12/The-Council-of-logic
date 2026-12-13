@@ -362,3 +362,42 @@ class LegacyCollectiveReplayTests(unittest.TestCase):
         self.assertEqual(replay.misses, 0)
         self.assertTrue(run.config.legacy_collective_prompt)
         self.assertIn("historical collective-session prompts", render_markdown(run.as_dict()))
+
+
+class NumericLegacyCollectiveReplayTests(unittest.TestCase):
+    def test_old_method_prompts_remain_replayable_despite_parser_fix(self):
+        class NumericLive(FakeLiveProvider):
+            def __init__(self):
+                super().__init__()
+                self.collective_prompts = []
+
+            def complete(self, model, system, user, *, max_tokens=700):
+                if user.startswith("COLLECTIVE SESSION"):
+                    self.collective_prompts.append(user)
+                if user.startswith("You are scoring"):
+                    scores = "validity=5 grounding=5 alternatives=4 symmetry=5 purpose=5 revisability=5"
+                    text = "\n".join(f"MEMBER {i}: {scores}" for i in range(1, 7))
+                    return ModelResponse(model=model, text=text, ok=True)
+                return super().complete(model, system, user, max_tokens=max_tokens)
+
+        for method in (1, 2):
+            with self.subTest(method=method):
+                old = config(max_queries_per_kind=2,
+                             legacy_collective_prompt=method == 1,
+                             legacy_parser_collective_prompt=method == 2)
+                provider = NumericLive()
+                recorder = RecordingProvider(provider)
+                live = CouncilRunner(recorder, old).execute()
+                self.assertTrue(provider.collective_prompts)
+                self.assertIn("PEER RANKING (mean rubric total)\nunranked", provider.collective_prompts[0])
+                self.assertTrue(live.rankings["per_query"]["L1"]["collective"]["ranking"])
+                record = build_record(name="old", entries=recorder.entries, config=old, provider="p")
+                if method == 1:
+                    record.config.pop("ranking_method")
+                self.assertEqual(live.rankings["per_query"]["L1"]["judges"]["member-1"]["complete_scores"], 5)
+                replay = ReplayProvider(record.entries)
+                run = CouncilRunner(replay, record.to_run_config()).execute()
+                self.assertEqual(replay.misses, 0)
+                self.assertEqual(run.rankings, live.rankings)
+                self.assertEqual(run.config.legacy_collective_prompt, method == 1)
+                self.assertEqual(run.config.legacy_parser_collective_prompt, method == 2)
